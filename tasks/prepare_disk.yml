@@ -1,0 +1,144 @@
+---
+- name: Require explicit confirmation
+  ansible.builtin.assert:
+    that:
+      - prepare_disk_confirmed | bool
+    fail_msg: "Review Disk {{ prepare_disk_name }} and explicitly confirm changes before running."
+
+- name: Install disk management tools
+  ansible.builtin.package:
+    name:
+      - parted
+      - e2fsprogs
+    state: present
+
+- name: Inspect disk
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - --bytes
+      - --json
+      - --tree
+      - --output
+      - PATH,TYPE,SIZE,FSTYPE,UUID,MOUNTPOINTS,PTTYPE,PARTN
+      - "{{ prepare_disk_device }}"
+  register: prepare_disk_lsblk
+  changed_when: false
+
+- name: Record disk details
+  ansible.builtin.set_fact:
+    prepare_disk_info: "{{ (prepare_disk_lsblk.stdout | from_json).blockdevices | first }}"
+
+- name: Check disk type, size, and mounts
+  ansible.builtin.assert:
+    that:
+      - prepare_disk_info.type == 'disk'
+      - prepare_disk_info.size | int >= prepare_disk_min_bytes | int
+      - prepare_disk_info.size | int <= prepare_disk_max_bytes | int
+      - prepare_disk_info.mountpoints | default([], true) | intersect(['/', '/boot', '/boot/efi']) | length == 0
+    fail_msg: "Disk {{ prepare_disk_name }} is not the expected disk; inspect the device and inventory."
+
+- name: Inspect disk signatures
+  ansible.builtin.command:
+    argv:
+      - wipefs
+      - --no-act
+      - --json
+      - "{{ prepare_disk_device }}"
+  register: prepare_disk_signatures
+  changed_when: false
+
+- name: Check disk layout
+  ansible.builtin.assert:
+    that:
+      - >-
+        (
+          prepare_disk_info.pttype is none
+          and prepare_disk_info.fstype is none
+          and prepare_disk_info.children | default([], true) | length == 0
+          and (prepare_disk_signatures.stdout | from_json).signatures | default([], true) | length == 0
+        ) or (
+          prepare_disk_info.pttype == 'gpt'
+          and prepare_disk_info.children | default([], true) | length == 1
+          and prepare_disk_info.children[0].type == 'part'
+          and prepare_disk_info.children[0].partn | int == 1
+        )
+    fail_msg: "Disk {{ prepare_disk_name }} has an unexpected layout or existing signatures; refusing to change it."
+
+- name: Create one GPT partition on an empty disk
+  community.general.parted:
+    device: "{{ prepare_disk_device }}"
+    label: gpt
+    number: 1
+    part_end: 100%
+    state: present
+  when: prepare_disk_info.pttype is none
+  register: prepare_disk_partitioned
+
+- name: Wait for the partition device
+  ansible.builtin.command:
+    argv:
+      - udevadm
+      - settle
+  when: prepare_disk_partitioned is changed
+  changed_when: false
+
+- name: Inspect the partition
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - --json
+      - --output
+      - TYPE,FSTYPE,UUID,MOUNTPOINTS
+      - "{{ prepare_disk_device }}-part1"
+  register: prepare_disk_partition_lsblk
+  changed_when: false
+
+- name: Record partition details
+  ansible.builtin.set_fact:
+    prepare_disk_partition: "{{ (prepare_disk_partition_lsblk.stdout | from_json).blockdevices | first }}"
+
+- name: Inspect partition signatures
+  ansible.builtin.command:
+    argv:
+      - wipefs
+      - --no-act
+      - --json
+      - "{{ prepare_disk_device }}-part1"
+  register: prepare_disk_partition_signatures
+  changed_when: false
+
+- name: Check partition before formatting
+  ansible.builtin.assert:
+    that:
+      - prepare_disk_partition.type == 'part'
+      - prepare_disk_partition.mountpoints | default([], true) | intersect(['/', '/boot', '/boot/efi']) | length == 0
+      - >-
+        (prepare_disk_partition.fstype == 'ext4' and prepare_disk_partition.uuid is not none)
+        or (
+          prepare_disk_partition.fstype is none
+          and prepare_disk_partition.mountpoints | default([], true) | select('string') | list | length == 0
+          and (prepare_disk_partition_signatures.stdout | from_json).signatures | default([], true) | length == 0
+        )
+    fail_msg: Partition is mounted or contains an unexpected filesystem or signature; refusing to format it.
+
+- name: Create the ext4 filesystem if needed
+  community.general.filesystem:
+    dev: "{{ prepare_disk_device }}-part1"
+    fstype: ext4
+    state: present
+
+- name: Read the filesystem UUID
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - --noheadings
+      - --output
+      - UUID
+      - "{{ prepare_disk_device }}-part1"
+  register: prepare_disk_uuid
+  changed_when: false
+
+- name: Show the filesystem UUID
+  ansible.builtin.debug:
+    msg: "Disk {{ prepare_disk_name }} UUID: {{ prepare_disk_uuid.stdout | trim }}"

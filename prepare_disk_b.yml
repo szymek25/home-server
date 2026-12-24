@@ -1,0 +1,15 @@
+---
+- name: Prepare Disk B
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Prepare the configured Disk B
+      ansible.builtin.import_tasks: tasks/prepare_disk.yml
+      vars:
+        prepare_disk_name: B
+        prepare_disk_device: "{{ disk_b_device }}"
+        prepare_disk_min_bytes: "{{ disk_b_min_bytes }}"
+        prepare_disk_max_bytes: "{{ disk_b_max_bytes }}"
+        prepare_disk_confirmed: "{{ disk_b_confirm_changes | default(false) }}"

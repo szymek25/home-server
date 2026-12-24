@@ -11,7 +11,8 @@ or connections change. Use the appropriate identifier and size for bare metal.
 prints its UUID. It does not mount the filesystem or edit `/etc/fstab`.
 It refuses unexpected layouts and signatures, and does not reformat an
 existing ext4 filesystem. Formatting destroys data; verify the target disk
-before every run.
+before every run. Disk A and Disk B use the shared tasks in
+`tasks/prepare_disk.yml`.
 
 On the VM, inspect the disks and the configured connection path:
 
@@ -69,3 +70,51 @@ On the VM, verify the mounted filesystem and its `/etc/fstab` entry:
 findmnt --mountpoint /mnt/disk_a
 findmnt --fstab --mountpoint /mnt/disk_a
 ```
+
+## Prepare Disk B
+
+Disk B's device path and size range are set in `host_vars/vm.yml`. Its USB
+path identifies a connection port, not the disk: recheck it whenever the
+connection changes. Verify that the selected disk contains no data you need.
+
+On the VM, inspect the disks and USB path:
+
+```sh
+lsblk -o NAME,SIZE,TYPE,FSTYPE,UUID,MOUNTPOINTS
+ls -l /dev/disk/by-path/
+```
+
+On the Mac, check syntax and, after reviewing the target, prepare Disk B:
+
+```sh
+ansible-playbook -i inventory.yml prepare_disk_b.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml prepare_disk_b.yml --limit vm --ask-become-pass -e disk_b_confirm_changes=true
+```
+
+On the VM, use `lsblk -f` to verify the filesystem and record its UUID.
+Preparing Disk B does not mount it or add an `/etc/fstab` entry.
+
+## Configure Disk B for cold storage
+
+Set `disk_b_uuid` in the host's `host_vars` file to the verified Disk B
+filesystem UUID. `configure_disk_b.yml` configures `/mnt/disk_b` in
+`/etc/fstab` using `noauto,nofail`, without mounting or unmounting it.
+Disk B may be disconnected when the playbook runs; in that case, the
+playbook reports that it could not verify the filesystem.
+
+On the Mac, check syntax and apply the configuration:
+
+```sh
+ansible-playbook -i inventory.yml configure_disk_b.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_disk_b.yml --limit vm --ask-become-pass
+```
+
+On the VM, verify the entry and check whether it is mounted:
+
+```sh
+findmnt --fstab --mountpoint /mnt/disk_b
+findmnt --mountpoint /mnt/disk_b
+```
+
+The second command produces no output and returns exit status 1 when Disk B
+is not mounted. Mount it manually when needed and unmount it before disconnecting.
