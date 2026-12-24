@@ -1,0 +1,90 @@
+---
+- name: Mount Disk A
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Validate the filesystem UUID
+      ansible.builtin.assert:
+        that:
+          - disk_a_uuid is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+        fail_msg: Set disk_a_uuid to the verified ext4 filesystem UUID for this host.
+
+    - name: Inspect the filesystem identified by UUID
+      ansible.builtin.command:
+        argv:
+          - lsblk
+          - --nodeps
+          - --json
+          - --output
+          - FSTYPE,UUID
+          - "/dev/disk/by-uuid/{{ disk_a_uuid }}"
+      register: disk_a_filesystem
+      changed_when: false
+
+    - name: Check the filesystem type and UUID
+      ansible.builtin.assert:
+        that:
+          - (disk_a_filesystem.stdout | from_json).blockdevices | length == 1
+          - (disk_a_filesystem.stdout | from_json).blockdevices[0].fstype == 'ext4'
+          - (disk_a_filesystem.stdout | from_json).blockdevices[0].uuid == disk_a_uuid
+        fail_msg: The configured UUID does not identify the expected ext4 filesystem.
+
+    - name: Create the mount point
+      ansible.builtin.file:
+        path: "{{ disk_a_mount_point }}"
+        state: directory
+        mode: '0755'
+
+    - name: Inspect any existing mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --json
+          - --mountpoint
+          - "{{ disk_a_mount_point }}"
+          - --output
+          - UUID,FSTYPE
+      register: disk_a_existing_mount
+      changed_when: false
+      failed_when: disk_a_existing_mount.rc not in [0, 1]
+
+    - name: Refuse to replace a different mounted filesystem
+      ansible.builtin.assert:
+        that:
+          - (disk_a_existing_mount.stdout | from_json).filesystems[0].uuid == disk_a_uuid
+          - (disk_a_existing_mount.stdout | from_json).filesystems[0].fstype == 'ext4'
+        fail_msg: A different filesystem is already mounted at the Disk A mount point.
+      when: disk_a_existing_mount.rc == 0
+
+    - name: Inspect the unmounted directory for existing files
+      ansible.builtin.find:
+        paths: "{{ disk_a_mount_point }}"
+        file_type: any
+        hidden: true
+      register: disk_a_mount_point_contents
+      when: disk_a_existing_mount.rc == 1
+
+    - name: Refuse to hide existing files
+      ansible.builtin.assert:
+        that:
+          - disk_a_mount_point_contents.matched == 0
+        fail_msg: The unmounted Disk A directory is not empty; inspect it before mounting.
+      when: disk_a_existing_mount.rc == 1
+
+    - name: Configure and mount Disk A
+      ansible.posix.mount:
+        path: "{{ disk_a_mount_point }}"
+        src: "UUID={{ disk_a_uuid }}"
+        fstype: ext4
+        opts: defaults,nofail
+        dump: '0'
+        passno: '2'
+        state: mounted
+      notify: Reload systemd
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd_service:
+        daemon_reload: true

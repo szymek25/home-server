@@ -1,0 +1,7 @@
+all:
+  children:
+    photo_servers:
+      hosts:
+        vm:
+          ansible_host: 192.168.0.250
+          ansible_user: pawel

@@ -16,6 +16,8 @@ NVMe (OS Disk): OS, Docker engine, application configs, and databases.
 
 Disk A (/mnt/disk_a, live/persistent): Mounted permanently via UUID in /etc/fstab. Stores incoming_takeout/, photo_vault/ (google_initial/, external/), and Immich data.
 
+Disk A uses nofail so the server can boot without it. Before enabling services or scripts that use Disk A, ensure they verify the expected filesystem is mounted and refuse to operate otherwise, including on Docker automatic restarts. Test these safeguards to prevent writes to the unmounted directory on the OS disk.
+
 Disk B (/mnt/disk_b, cold storage): Offline USB HDD mounted manually only during monthly backups. Configured in /etc/fstab with noauto,nofail.
 
 Services:
@@ -39,3 +41,5 @@ Idempotency: Every Ansible task and shell script must be idempotent and safe to 
 Secrets Management: Never hardcode passwords, API keys, or Tailscale auth keys. Use Ansible Vault or .env templates with clear placeholder variables.
 
 Code Style: Use FQCN (Fully Qualified Collection Names, e.g., ansible.builtin.apt, community.general.ufw), clean YAML formatting, and concise comments explaining non-obvious steps.
+
+Command Execution: The user runs all commands themselves, both locally and on the server, so they can learn and repeat the steps on bare metal. Provide commands and explain their purpose; do not execute them on the user's behalf.
