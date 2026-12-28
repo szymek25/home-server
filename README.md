@@ -71,6 +71,28 @@ findmnt --mountpoint /mnt/disk_a
 findmnt --fstab --mountpoint /mnt/disk_a
 ```
 
+## Create photo directories
+
+`create_photo_directories.yml` verifies that the expected Disk A filesystem
+is mounted, then creates the incoming Takeout, photo vault, and Immich
+directories. Subdirectories under `photo_vault/external` can be added later.
+New directories are root-owned; the playbook sets their mode to `0755`.
+Samba and Immich access permissions will be configured when those services
+are set up.
+
+On the Mac, check syntax and apply the playbook:
+
+```sh
+ansible-playbook -i inventory.yml create_photo_directories.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml create_photo_directories.yml --limit vm --ask-become-pass
+```
+
+On the VM, inspect the directories:
+
+```sh
+sudo find /mnt/disk_a -maxdepth 3 -type d
+```
+
 ## Prepare Disk B
 
 Disk B's device path and size range are set in `host_vars/vm.yml`. Its USB

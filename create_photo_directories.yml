@@ -1,0 +1,56 @@
+---
+- name: Create photo directories on Disk A
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  vars:
+    photo_directories:
+      - incoming_takeout
+      - photo_vault
+      - photo_vault/google_initial
+      - photo_vault/external
+      - immich
+
+  tasks:
+    - name: Inspect the Disk A mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --json
+          - --mountpoint
+          - "{{ disk_a_mount_point }}"
+          - --output
+          - UUID,FSTYPE
+      register: photo_directories_mount
+      changed_when: false
+
+    - name: Check that the expected filesystem is mounted
+      ansible.builtin.assert:
+        that:
+          - (photo_directories_mount.stdout | from_json).filesystems[0].uuid == disk_a_uuid
+          - (photo_directories_mount.stdout | from_json).filesystems[0].fstype == 'ext4'
+        fail_msg: The expected Disk A filesystem is not mounted; refusing to create directories.
+
+    - name: Inspect existing directory paths
+      ansible.builtin.stat:
+        path: "{{ disk_a_mount_point }}/{{ item }}"
+        follow: false
+      loop: "{{ photo_directories }}"
+      register: photo_directory_paths
+
+    - name: Refuse symbolic links or non-directory paths
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists or (item.stat.isdir | default(false) and not item.stat.islnk | default(false))
+        fail_msg: "The path {{ item.item }} already exists and is not a directory."
+      loop: "{{ photo_directory_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Create photo directories
+      ansible.builtin.file:
+        path: "{{ disk_a_mount_point }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: "{{ photo_directories }}"
