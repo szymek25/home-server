@@ -76,7 +76,7 @@ findmnt --fstab --mountpoint /mnt/disk_a
 `create_photo_directories.yml` verifies that the expected Disk A filesystem
 is mounted, then creates the incoming Takeout, photo vault, and Immich
 directories. Subdirectories under `photo_vault/external` can be added later.
-New directories are root-owned; the playbook sets their mode to `0755`.
+New directories are root-owned with mode `0755`; existing permissions are preserved.
 Samba and Immich access permissions will be configured when those services
 are set up.
 
@@ -92,6 +92,121 @@ On the VM, inspect the directories:
 ```sh
 sudo find /mnt/disk_a -maxdepth 3 -type d
 ```
+
+## Configure the firewall
+
+`configure_firewall.yml` allows inbound SSH (TCP 22) and SMB (TCP 445)
+from the configured local IPv4 subnet on the LAN interface and through
+`tailscale0`. Other incoming traffic is denied. The LAN settings are in
+`host_vars/vm.yml`; verify them for each host. The Tailscale rules can be
+added before Tailscale is installed, but won't provide access until it is
+connected. LAN IPv6 access is not included.
+
+Enabling a firewall can interrupt remote access. Before applying the
+playbook, confirm that your current SSH client is in the configured LAN
+subnet, that the interface and SSH port are correct, and that VM or
+physical console access is available. If additional incoming services
+already exist, allow them first.
+
+On the Mac:
+
+```sh
+ansible-playbook -i inventory.yml configure_firewall.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_firewall.yml --limit vm --ask-become-pass
+```
+
+Keep the existing SSH session open, then establish a new SSH session and
+inspect the rules on the VM:
+
+```sh
+sudo ufw status verbose
+```
+
+## Configure Samba
+
+First configure and review the firewall. `configure_samba.yml` requires an
+active UFW firewall with a default deny-incoming policy, but this check does
+not detect overly broad allow rules. Review the full UFW rule list.
+
+The playbook configures three authenticated shares:
+
+* `incoming_takeout`: writable.
+* `external`: writable and points to `photo_vault/external`.
+* `photo_vault`: read-only, including the `external` folder. Files in that
+  folder are still writable through the separate `external` share.
+
+It replaces `/etc/samba/smb.conf` with the managed configuration (saving a
+backup when changed). The account in the host's `samba_user` variable must
+already exist on Linux. Access is granted to the roots of the two writable
+shares; existing files may have more restrictive permissions and need
+separate review.
+
+The service checks Disk A's UUID and filesystem type before starting and
+whenever a client connects to a share. It is also bound to the Disk A mount
+unit so it stops when that mount is stopped. Test these safeguards before
+relying on them. If Disk A is absent at boot, the host may boot but Samba
+will not start; after mounting Disk A, rerun the playbook to start it.
+
+On the Mac, check syntax and apply the configuration:
+
+```sh
+ansible-playbook -i inventory.yml configure_samba.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_samba.yml --limit vm --ask-become-pass
+```
+
+On first setup, Samba remains stopped until the account has a Samba password.
+On the VM, set it interactively (use the configured username):
+
+```sh
+sudo smbpasswd -a pawel
+```
+
+Do not put the password in inventory or share it in chat. Then rerun the
+playbook on the Mac; it enables and starts Samba. On a client, connect to
+`smb://192.168.0.250/` using that username and Samba password. The address
+is specific to the VM.
+
+### Test the missing-mount safeguard
+
+This test temporarily makes Disk A and its shares unavailable. Close
+clients and ensure no processes are using Disk A first. On the VM, leave
+the mount directory, stop the mount, and check that Samba stopped:
+
+```sh
+cd ~
+sudo systemctl stop mnt-disk_a.mount
+findmnt --mountpoint /mnt/disk_a
+systemctl is-active smbd
+```
+
+The last two commands should show no mount and an inactive service. If the
+mount cannot be stopped, do not force it; identify what is using it first.
+The unit name above assumes the default `/mnt/disk_a` mount point.
+
+Temporarily mask the mount unit to simulate an unavailable mount. The
+verification script and service start should fail, and the final two
+commands should still show an inactive service and no mount:
+
+```sh
+sudo systemctl mask --runtime mnt-disk_a.mount
+sudo /usr/local/sbin/home-photo-check-disk-a
+sudo systemctl start smbd
+systemctl is-active smbd
+findmnt --mountpoint /mnt/disk_a
+```
+
+Restore the mount and service, then verify both:
+
+```sh
+sudo systemctl unmask --runtime mnt-disk_a.mount
+sudo mount /mnt/disk_a
+sudo systemctl start smbd
+findmnt --mountpoint /mnt/disk_a
+systemctl is-active smbd
+```
+
+This simulates an unavailable mount; it does not replace a separate test
+of booting with the disk physically disconnected.
 
 ## Prepare Disk B
 

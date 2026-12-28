@@ -1,0 +1,7 @@
+[Unit]
+RequiresMountsFor={{ disk_a_mount_point }}
+BindsTo={{ disk_a_mount_unit.stdout }}
+After={{ disk_a_mount_unit.stdout }}
+
+[Service]
+ExecStartPre=/usr/local/sbin/home-photo-check-disk-a

@@ -1,0 +1,43 @@
+---
+- name: Restrict server access with UFW
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Install UFW
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+
+    - name: Allow SSH and SMB from the local IPv4 network
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ lan_interface }}"
+        from_ip: "{{ lan_ipv4_subnet }}"
+        to_port: "{{ item }}"
+        proto: tcp
+      loop:
+        - '22'
+        - '445'
+
+    - name: Allow SSH and SMB over Tailscale
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ tailscale_interface }}"
+        to_port: "{{ item }}"
+        proto: tcp
+      loop:
+        - '22'
+        - '445'
+
+    - name: Deny other incoming connections
+      community.general.ufw:
+        direction: incoming
+        policy: deny
+
+    - name: Enable UFW
+      community.general.ufw:
+        state: enabled

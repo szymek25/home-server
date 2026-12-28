@@ -7,3 +7,7 @@ disk_b_device: /dev/disk/by-path/pci-0000:00:06.0-usb-0:1:1.0-scsi-0:0:0:0
 disk_b_min_bytes: 966367641600
 disk_b_max_bytes: 1209462790554
 disk_b_uuid: 4780b0fb-1e56-4954-bedf-2a97ed7c7e11
+
+lan_interface: enp0s8
+lan_ipv4_subnet: 192.168.0.0/24
+samba_user: pawel

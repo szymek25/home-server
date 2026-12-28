@@ -1,2 +1,3 @@
 disk_a_mount_point: /mnt/disk_a
 disk_b_mount_point: /mnt/disk_b
+tailscale_interface: tailscale0

@@ -1,0 +1,35 @@
+[global]
+   server role = standalone server
+   security = user
+   map to guest = never
+   server min protocol = SMB2
+   disable netbios = yes
+   smb ports = 445
+   load printers = no
+   printcap name = /dev/null
+   disable spoolss = yes
+   follow symlinks = no
+
+[incoming_takeout]
+   path = {{ disk_a_mount_point }}/incoming_takeout
+   valid users = {{ samba_user }}
+   read only = no
+   guest ok = no
+   root preexec = /usr/local/sbin/home-photo-check-disk-a
+   root preexec close = yes
+
+[external]
+   path = {{ disk_a_mount_point }}/photo_vault/external
+   valid users = {{ samba_user }}
+   read only = no
+   guest ok = no
+   root preexec = /usr/local/sbin/home-photo-check-disk-a
+   root preexec close = yes
+
+[photo_vault]
+   path = {{ disk_a_mount_point }}/photo_vault
+   valid users = {{ samba_user }}
+   read only = yes
+   guest ok = no
+   root preexec = /usr/local/sbin/home-photo-check-disk-a
+   root preexec close = yes

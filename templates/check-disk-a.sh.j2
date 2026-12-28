@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+if ! mount_info=$(/usr/bin/findmnt --noheadings --raw --mountpoint {{ disk_a_mount_point | quote }} --output UUID,FSTYPE); then
+    echo "Disk A is not mounted" >&2
+    exit 1
+fi
+
+if [ "$mount_info" != {{ (disk_a_uuid ~ ' ext4') | quote }} ]; then
+    echo "Disk A has an unexpected UUID or filesystem type" >&2
+    exit 1
+fi

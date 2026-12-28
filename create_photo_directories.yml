@@ -50,7 +50,9 @@
 
     - name: Create photo directories
       ansible.builtin.file:
-        path: "{{ disk_a_mount_point }}/{{ item }}"
+        path: "{{ disk_a_mount_point }}/{{ item.item }}"
         state: directory
-        mode: '0755'
-      loop: "{{ photo_directories }}"
+        mode: "{{ '0755' if not item.stat.exists else omit }}"
+      loop: "{{ photo_directory_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"

@@ -1,0 +1,189 @@
+---
+- name: Configure Samba shares for Disk A
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Inspect the firewall
+      ansible.builtin.command:
+        argv:
+          - ufw
+          - status
+          - verbose
+      environment:
+        LC_ALL: C
+      register: samba_firewall
+      changed_when: false
+
+    - name: Require an active firewall with incoming connections denied by default
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in samba_firewall.stdout"
+          - "'Default: deny (incoming)' in samba_firewall.stdout"
+        fail_msg: Configure and review the firewall before enabling Samba.
+
+    - name: Check that the Samba user exists
+      ansible.builtin.command:
+        argv:
+          - getent
+          - passwd
+          - "{{ samba_user }}"
+      changed_when: false
+
+    - name: Inspect the Disk A mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --json
+          - --mountpoint
+          - "{{ disk_a_mount_point }}"
+          - --output
+          - UUID,FSTYPE
+      register: samba_disk_mount
+      changed_when: false
+
+    - name: Require the expected Disk A filesystem
+      ansible.builtin.assert:
+        that:
+          - (samba_disk_mount.stdout | from_json).filesystems[0].uuid == disk_a_uuid
+          - (samba_disk_mount.stdout | from_json).filesystems[0].fstype == 'ext4'
+        fail_msg: The expected Disk A filesystem must be mounted before configuring Samba.
+
+    - name: Inspect share directories
+      ansible.builtin.stat:
+        path: "{{ disk_a_mount_point }}/{{ item }}"
+        follow: false
+      loop:
+        - incoming_takeout
+        - photo_vault
+        - photo_vault/external
+      register: samba_directories
+
+    - name: Require existing directories, not symbolic links
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isdir | default(false)
+          - not item.stat.islnk | default(false)
+        fail_msg: "Create or inspect {{ item.item }} before configuring Samba."
+      loop: "{{ samba_directories.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Install Samba without automatically starting package services
+      ansible.builtin.apt:
+        name:
+          - samba
+          - acl
+        state: present
+        policy_rc_d: 101
+      register: samba_packages
+
+    - name: Keep Samba disabled after installation until configuration is complete
+      ansible.builtin.systemd_service:
+        name: smbd
+        state: stopped
+        enabled: false
+      when: samba_packages is changed
+
+    - name: Determine the Disk A systemd mount unit
+      ansible.builtin.command:
+        argv:
+          - systemd-escape
+          - --path
+          - --suffix=mount
+          - "{{ disk_a_mount_point }}"
+      register: disk_a_mount_unit
+      changed_when: false
+
+    - name: Install the Disk A verification script
+      ansible.builtin.template:
+        src: templates/check-disk-a.sh.j2
+        dest: /usr/local/sbin/home-photo-check-disk-a
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create the Samba systemd override directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/smbd.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Require Disk A when Samba starts
+      ansible.builtin.template:
+        src: templates/smbd-disk-a.conf.j2
+        dest: /etc/systemd/system/smbd.service.d/disk-a.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: samba_systemd_override
+
+    - name: Reload systemd when the override changes
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: samba_systemd_override is changed
+
+    - name: Give the Samba user access to writable share roots
+      ansible.posix.acl:
+        path: "{{ disk_a_mount_point }}/{{ item }}"
+        entity: "{{ samba_user }}"
+        etype: user
+        permissions: rwx
+        state: present
+      loop:
+        - incoming_takeout
+        - photo_vault/external
+
+    - name: Give the Samba user access to newly created files and directories
+      ansible.posix.acl:
+        path: "{{ disk_a_mount_point }}/{{ item }}"
+        entity: "{{ samba_user }}"
+        etype: user
+        permissions: rwx
+        default: true
+        state: present
+      loop:
+        - incoming_takeout
+        - photo_vault/external
+
+    - name: Install the validated Samba configuration
+      ansible.builtin.template:
+        src: templates/smb.conf.j2
+        dest: /etc/samba/smb.conf
+        owner: root
+        group: root
+        mode: '0644'
+        backup: true
+        validate: /usr/bin/testparm -s %s
+      register: samba_configuration
+
+    - name: Check the configured Samba accounts
+      ansible.builtin.command:
+        argv:
+          - pdbedit
+          - --list
+      register: samba_accounts
+      changed_when: false
+
+    - name: Start Samba only after its account has been created
+      ansible.builtin.systemd_service:
+        name: smbd
+        enabled: true
+        state: "{{ 'restarted' if samba_configuration is changed or samba_systemd_override is changed else 'started' }}"
+      when: samba_accounts.stdout_lines | select('match', '^' ~ (samba_user | regex_escape) ~ ':') | list | length > 0
+
+    - name: Keep Samba disabled if the account is missing
+      ansible.builtin.systemd_service:
+        name: smbd
+        enabled: false
+        state: stopped
+      when: samba_accounts.stdout_lines | select('match', '^' ~ (samba_user | regex_escape) ~ ':') | list | length == 0
+
+    - name: Explain how to complete the Samba account setup
+      ansible.builtin.debug:
+        msg: "Samba is not started. Set its password with sudo smbpasswd -a {{ samba_user }}, then run this playbook again."
+      when: samba_accounts.stdout_lines | select('match', '^' ~ (samba_user | regex_escape) ~ ':') | list | length == 0
