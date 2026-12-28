@@ -255,6 +255,152 @@ Install Tailscale on the client and sign in to the same tailnet. Review
 tailnet access policies: Tailscale also manages firewall rules, so don't
 rely on UFW alone to restrict which tailnet devices can access the server.
 
+## Install Docker Engine
+
+`install_docker.yml` installs Docker Engine and the Compose plugin from
+Docker's official Ubuntu repository. It supports the VM's `arm64` and the
+Mini-PC's `amd64` architecture. It stops if conflicting container packages
+are already installed rather than removing them. Docker is not tied to Disk A:
+the later Immich service must enforce that dependency itself.
+
+Docker's published container ports can bypass UFW. Do not publish Immich or
+other services until their network access has been configured and tested;
+installing Docker alone does not publish an application port. Docker access
+is effectively root access, so this playbook does not add users to the
+`docker` group.
+
+On the Mac, check syntax and install:
+
+```sh
+ansible-playbook -i inventory.yml install_docker.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml install_docker.yml --limit vm --ask-become-pass
+```
+
+If connecting over Tailscale, add `-e ansible_host=TAILSCALE_IP` to the
+playbook command, replacing the placeholder with the VM's address. Keep an
+existing SSH session open and verify a new SSH and Samba connection after
+installation.
+
+## Configure the shared Nginx proxy
+
+`configure_nginx.yml` deploys a separate Nginx container for services that
+need a reverse proxy. It uses host networking so host firewall rules apply,
+and does not depend on Disk A. Its configuration is stored in
+`/opt/home-proxy`; individual applications add site files under `conf.d`.
+It starts with no sites or listening ports. The container runs without
+privileged capabilities; ports below 1024 require a separate configuration
+decision if needed later.
+
+On the Mac:
+
+```sh
+ansible-playbook -i inventory.yml configure_nginx.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_nginx.yml --limit vm --ask-become-pass
+```
+
+Add `-e ansible_host=TAILSCALE_IP` if using the VM's Tailscale address.
+
+## Configure Immich
+
+`configure_immich.yml` deploys the pinned Immich version from
+`group_vars/photo_servers.yml` and its PostgreSQL and Valkey containers.
+Configure the shared Nginx proxy first. Uploads go to Disk A's `immich` directory;
+PostgreSQL and caches live under `/var/lib/immich` on the OS filesystem.
+Existing photos are not imported or exposed as an external library yet.
+
+The Immich containers use no Docker restart policy. `immich.service` runs the
+stack, verifies Disk A's UUID and filesystem before startup, and stops when
+its mount is stopped. Docker and unrelated containers do not depend on Disk A.
+Manage this stack with systemd rather than starting containers directly.
+Test the missing-disk and restart safeguards before storing important data.
+
+Immich itself is published only on `127.0.0.1:2284`; its separate proxy site
+listens on port 2283. The playbook allows that port from
+the configured LAN and Tailscale interfaces. Review UFW rules and Tailscale
+access policies: the proxy uses the host network, and Tailscale also manages
+firewall rules. LAN connections use unencrypted HTTP; Tailscale encrypts
+traffic between its devices.
+
+Create a separate encrypted file for the database password on the Mac:
+
+```sh
+EDITOR=nano ansible-vault create immich_vm.vault.yml
+```
+
+In the editor, add `vault_immich_db_password` with a randomly generated
+password of at least 24 ASCII letters and digits, then save and exit. Never
+post the password in chat. The playbook also installs it as a root-readable
+environment file on the server for Docker. Keep the Vault password separate.
+Changing the Vault value does not rotate an existing PostgreSQL password; the
+playbook refuses a mismatch until a deliberate rotation procedure is used.
+
+On the Mac, check syntax and deploy:
+
+```sh
+ansible-playbook -i inventory.yml configure_immich.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_immich.yml --limit vm --ask-become-pass --ask-vault-pass -e @immich_vm.vault.yml
+```
+
+Add `-e ansible_host=TAILSCALE_IP` when connecting to the VM over Tailscale.
+The first run downloads several images and may take a while. Once complete,
+visit `http://SERVER_ADDRESS:2283` on the LAN or tailnet and create the
+initial administrator account promptly.
+
+To migrate an existing library from the VM to bare metal, back up and restore
+the Immich database and its media files together, following the Immich restore
+guide for compatible versions. Do not rely on copying the live PostgreSQL
+data directory between the ARM VM and x86 Mini-PC. Verify a restore before
+deleting original data.
+
+### Test Immich's Disk A safeguard
+
+This test interrupts Immich and Samba. Restarting Docker also interrupts the
+shared proxy and any other Docker containers. Finish uploads, disconnect
+clients, and close every shell working inside Disk A first. The commands
+below assume the default `/mnt/disk_a` mount point.
+
+On the VM, stop the mount and verify Immich stops but Docker remains active:
+
+```sh
+cd ~
+sudo systemctl stop mnt-disk_a.mount
+findmnt --mountpoint /mnt/disk_a
+systemctl is-active immich
+systemctl is-active docker
+sudo docker ps -a --filter label=com.docker.compose.project=immich
+```
+
+The mount should be absent, Immich inactive, Docker active, and all Immich
+containers stopped. If the mount cannot be stopped, do not force it.
+
+Mask the mount to simulate it being unavailable, restart Docker, and check
+that Immich remains stopped and nothing is written to the empty mount point:
+
+```sh
+sudo systemctl mask --runtime mnt-disk_a.mount
+sudo systemctl restart docker
+systemctl is-active immich
+sudo docker ps -a --filter label=com.docker.compose.project=immich
+findmnt --mountpoint /mnt/disk_a
+sudo ls -la /mnt/disk_a
+sudo systemctl start immich
+```
+
+The manual start should fail while the mount is masked. Restore and verify
+the services:
+
+```sh
+sudo systemctl unmask --runtime mnt-disk_a.mount
+sudo mount /mnt/disk_a
+sudo systemctl start smbd
+sudo systemctl start immich
+findmnt --mountpoint /mnt/disk_a
+systemctl is-active docker immich smbd home-proxy
+```
+
+Check that Immich opens afterward. This simulates a missing mount and Docker
+restart; it does not replace a separate boot test with Disk A disconnected.
+
 ## Prepare Disk B
 
 Disk B's device path and size range are set in `host_vars/vm.yml`. Its USB

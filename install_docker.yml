@@ -1,0 +1,118 @@
+---
+- name: Install Docker Engine and Compose
+  hosts: photo_servers
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Require Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+        fail_msg: This playbook currently supports Ubuntu only.
+
+    - name: Inspect installed packages
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Refuse conflicting container packages
+      ansible.builtin.assert:
+        that:
+          - item not in ansible_facts.packages
+        fail_msg: "Conflicting package {{ item }} is installed; review it before installing Docker."
+        quiet: true
+      loop:
+        - docker.io
+        - docker-compose
+        - docker-compose-v2
+        - docker-doc
+        - docker-buildx
+        - podman-docker
+        - containerd
+        - runc
+
+    - name: Read the system package architecture
+      ansible.builtin.command:
+        argv:
+          - dpkg
+          - --print-architecture
+      register: docker_architecture
+      changed_when: false
+
+    - name: Require a supported architecture
+      ansible.builtin.assert:
+        that:
+          - docker_architecture.stdout in ['arm64', 'amd64']
+        fail_msg: This playbook supports the VM's arm64 and the Mini-PC's amd64 architectures.
+
+    - name: Install repository management dependencies
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - python3-debian
+        state: present
+
+    - name: Create the APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install Docker's repository signing key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        owner: root
+        group: root
+        mode: '0644'
+      register: docker_repo_key
+
+    - name: Configure Docker's package repository
+      ansible.builtin.deb822_repository:
+        name: docker
+        types: deb
+        uris: https://download.docker.com/linux/ubuntu
+        suites: "{{ ansible_facts.distribution_release }}"
+        components: stable
+        architectures: "{{ docker_architecture.stdout }}"
+        signed_by: /etc/apt/keyrings/docker.asc
+        state: present
+      register: docker_repo
+
+    - name: Refresh the package index when the repository changes
+      ansible.builtin.apt:
+        update_cache: true
+      when: docker_repo is changed or docker_repo_key is changed
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    - name: Enable the Docker service
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Verify the Docker daemon responds
+      ansible.builtin.command:
+        argv:
+          - docker
+          - info
+      changed_when: false
+
+    - name: Verify the Compose plugin is available
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - version
+      changed_when: false

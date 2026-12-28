@@ -1,0 +1,24 @@
+[Unit]
+Description=Immich photo server
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+RequiresMountsFor={{ disk_a_mount_point }}
+BindsTo={{ immich_disk_mount_unit.stdout }}
+After={{ immich_disk_mount_unit.stdout }}
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/immich
+ExecStartPre=/usr/local/sbin/home-photo-check-disk-a
+ExecStart=/usr/bin/docker compose up --abort-on-container-exit
+ExecStop=/usr/bin/docker compose stop --timeout 30
+Restart=always
+RestartSec=15
+SuccessExitStatus=143
+TimeoutStartSec=0
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

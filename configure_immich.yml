@@ -1,0 +1,233 @@
+---
+- name: Configure Immich
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Inspect the firewall
+      ansible.builtin.command:
+        argv: [ufw, status, verbose]
+      environment:
+        LC_ALL: C
+      register: immich_firewall
+      changed_when: false
+
+    - name: Require an active firewall
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in immich_firewall.stdout"
+          - "'Default: deny (incoming)' in immich_firewall.stdout"
+        fail_msg: Configure and review the firewall before starting Immich.
+
+    - name: Inspect the Disk A mount
+      ansible.builtin.command:
+        argv: [findmnt, --json, --mountpoint, "{{ disk_a_mount_point }}", --output, "UUID,FSTYPE"]
+      register: immich_disk_mount
+      changed_when: false
+
+    - name: Require the expected Disk A filesystem
+      ansible.builtin.assert:
+        that:
+          - (immich_disk_mount.stdout | from_json).filesystems[0].uuid == disk_a_uuid
+          - (immich_disk_mount.stdout | from_json).filesystems[0].fstype == 'ext4'
+        fail_msg: The expected Disk A filesystem must be mounted.
+
+    - name: Inspect the Immich upload directory
+      ansible.builtin.stat:
+        path: "{{ disk_a_mount_point }}/immich"
+        follow: false
+      register: immich_upload_directory
+
+    - name: Require an existing upload directory
+      ansible.builtin.assert:
+        that:
+          - immich_upload_directory.stat.isdir | default(false)
+          - not immich_upload_directory.stat.islnk | default(false)
+        fail_msg: Create the Immich directory on Disk A before continuing.
+
+    - name: Check the external port
+      ansible.builtin.assert:
+        that:
+          - immich_port | int >= 1
+          - immich_port | int <= 65535
+          - immich_port | int != 2284
+        fail_msg: The Immich proxy port must be valid and different from its internal port 2284.
+
+    - name: Determine the Disk A systemd mount unit
+      ansible.builtin.command:
+        argv: [systemd-escape, --path, --suffix=mount, "{{ disk_a_mount_point }}"]
+      register: immich_disk_mount_unit
+      changed_when: false
+
+    - name: Create Immich configuration and data directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: /opt/immich
+          mode: '0755'
+        - path: /var/lib/immich
+          mode: '0755'
+        - path: /var/lib/immich/cache
+          mode: '0755'
+
+    - name: Inspect the database directory
+      ansible.builtin.stat:
+        path: /var/lib/immich/postgres
+        follow: false
+      register: immich_database_directory
+
+    - name: Reject an unexpected database directory
+      ansible.builtin.assert:
+        that:
+          - not immich_database_directory.stat.exists or (immich_database_directory.stat.isdir | default(false) and not immich_database_directory.stat.islnk | default(false))
+        fail_msg: Inspect /var/lib/immich/postgres before continuing.
+
+    - name: Allow PostgreSQL to traverse the database parent directory
+      ansible.builtin.file:
+        path: /var/lib/immich/postgres
+        state: directory
+        mode: '0711'
+
+    - name: Inspect any existing Immich environment file
+      ansible.builtin.stat:
+        path: /opt/immich/.env
+        follow: false
+      register: immich_env_file
+
+    - name: Reject an unexpected environment file
+      ansible.builtin.assert:
+        that:
+          - not immich_env_file.stat.exists or (immich_env_file.stat.isreg | default(false) and not immich_env_file.stat.islnk | default(false))
+        fail_msg: Inspect /opt/immich/.env before continuing.
+
+    - name: Inspect the existing database directory
+      ansible.builtin.find:
+        paths: /var/lib/immich/postgres
+        file_type: any
+        hidden: true
+      register: immich_db_files
+
+    - name: Require the existing environment when database data exists
+      ansible.builtin.assert:
+        that:
+          - immich_db_files.skipped_paths | length == 0
+          - immich_env_file.stat.exists or immich_db_files.matched == 0
+        fail_msg: The database directory is not empty but the environment file is missing; inspect the existing database.
+
+    - name: Read the existing Immich environment
+      ansible.builtin.slurp:
+        src: /opt/immich/.env
+      register: immich_existing_env
+      when: immich_env_file.stat.exists
+      no_log: true
+
+    - name: Compare the existing database password
+      ansible.builtin.set_fact:
+        immich_password_matches: "{{ ('DB_PASSWORD=' ~ vault_immich_db_password) in (immich_existing_env.content | b64decode).splitlines() }}"
+      when: immich_env_file.stat.exists
+      no_log: true
+
+    - name: Refuse implicit database password changes
+      ansible.builtin.assert:
+        that:
+          - immich_password_matches | bool
+        fail_msg: The Vault password differs from the existing database password; password rotation requires a separate procedure.
+      when: immich_env_file.stat.exists
+
+    - name: Install the Immich database environment
+      ansible.builtin.template:
+        src: templates/immich.env.j2
+        dest: /opt/immich/.env
+        owner: root
+        group: root
+        mode: '0600'
+      register: immich_environment
+      no_log: true
+
+    - name: Install the Disk A verification script
+      ansible.builtin.template:
+        src: templates/check-disk-a.sh.j2
+        dest: /usr/local/sbin/home-photo-check-disk-a
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install the Compose configuration
+      ansible.builtin.template:
+        src: templates/immich-compose.yml.j2
+        dest: /opt/immich/compose.yml
+        owner: root
+        group: root
+        mode: '0644'
+      register: immich_compose
+
+    - name: Install the Immich proxy site
+      ansible.builtin.template:
+        src: templates/immich-nginx.conf.j2
+        dest: /opt/home-proxy/conf.d/immich.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: immich_proxy
+
+    - name: Validate the shared proxy configuration
+      ansible.builtin.command:
+        argv: [docker, exec, home_nginx, nginx, -t]
+      changed_when: false
+
+    - name: Reload the proxy when its Immich site changes
+      ansible.builtin.command:
+        argv: [docker, exec, home_nginx, nginx, -s, reload]
+      changed_when: true
+      when: immich_proxy is changed
+
+    - name: Install the Immich service
+      ansible.builtin.template:
+        src: templates/immich.service.j2
+        dest: /etc/systemd/system/immich.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: immich_systemd
+
+    - name: Reload systemd when the service changes
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: immich_systemd is changed
+
+    - name: Allow Immich from the local IPv4 network
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ lan_interface }}"
+        from_ip: "{{ lan_ipv4_subnet }}"
+        to_port: "{{ immich_port | string }}"
+        proto: tcp
+
+    - name: Allow Immich over Tailscale
+      community.general.ufw:
+        rule: allow
+        direction: in
+        interface: "{{ tailscale_interface }}"
+        to_port: "{{ immich_port | string }}"
+        proto: tcp
+
+    - name: Enable the guarded Immich service
+      ansible.builtin.systemd_service:
+        name: immich
+        enabled: true
+        state: "{{ 'restarted' if immich_compose is changed or immich_systemd is changed or immich_environment is changed else 'started' }}"
+
+    - name: Wait for Immich to respond through the proxy
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ immich_port }}/"
+        status_code: 200
+      register: immich_http
+      until: immich_http.status | default(0) == 200
+      retries: 90
+      delay: 5

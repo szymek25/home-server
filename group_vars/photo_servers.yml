@@ -1,3 +1,5 @@
 disk_a_mount_point: /mnt/disk_a
 disk_b_mount_point: /mnt/disk_b
 tailscale_interface: tailscale0
+immich_version: v4.0.1
+immich_port: 2283

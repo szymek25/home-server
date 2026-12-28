@@ -1,0 +1,60 @@
+---
+- name: Configure the shared Nginx proxy
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Create the proxy configuration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /opt/home-proxy
+        - /opt/home-proxy/conf.d
+
+    - name: Install the Nginx configuration
+      ansible.builtin.template:
+        src: templates/nginx.conf.j2
+        dest: /opt/home-proxy/nginx.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: nginx_configuration
+
+    - name: Install the proxy Compose configuration
+      ansible.builtin.template:
+        src: templates/nginx-compose.yml.j2
+        dest: /opt/home-proxy/compose.yml
+        owner: root
+        group: root
+        mode: '0644'
+      register: nginx_compose
+
+    - name: Install the proxy service
+      ansible.builtin.template:
+        src: templates/home-proxy.service.j2
+        dest: /etc/systemd/system/home-proxy.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: nginx_systemd
+
+    - name: Reload systemd when the service changes
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: nginx_systemd is changed
+
+    - name: Enable the shared proxy
+      ansible.builtin.systemd_service:
+        name: home-proxy
+        enabled: true
+        state: "{{ 'restarted' if nginx_configuration is changed or nginx_compose is changed or nginx_systemd is changed else 'started' }}"
+
+    - name: Verify the Nginx configuration
+      ansible.builtin.command:
+        argv: [docker, exec, home_nginx, nginx, -t]
+      changed_when: false
