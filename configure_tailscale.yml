@@ -1,0 +1,146 @@
+---
+- name: Install and connect Tailscale
+  hosts: photo_servers
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Require Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+        fail_msg: This playbook currently supports Ubuntu only.
+
+    - name: Install the repository management dependency
+      ansible.builtin.apt:
+        name: python3-debian
+        state: present
+
+    - name: Install the Tailscale repository signing key
+      ansible.builtin.get_url:
+        url: "https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_facts.distribution_release }}.noarmor.gpg"
+        dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        owner: root
+        group: root
+        mode: '0644'
+      register: tailscale_repo_key
+
+    - name: Configure the Tailscale package repository
+      ansible.builtin.deb822_repository:
+        name: tailscale
+        types: deb
+        uris: https://pkgs.tailscale.com/stable/ubuntu
+        suites: "{{ ansible_facts.distribution_release }}"
+        components: main
+        signed_by: /usr/share/keyrings/tailscale-archive-keyring.gpg
+        state: present
+      register: tailscale_repo
+
+    - name: Refresh the package index when the repository changes
+      ansible.builtin.apt:
+        update_cache: true
+      when: tailscale_repo is changed or tailscale_repo_key is changed
+
+    - name: Install Tailscale
+      ansible.builtin.apt:
+        name: tailscale
+        state: present
+
+    - name: Enable the Tailscale daemon
+      ansible.builtin.systemd_service:
+        name: tailscaled
+        enabled: true
+        state: started
+
+    - name: Read Tailscale state
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - status
+          - --json
+          - --peers=false
+      register: tailscale_status
+      changed_when: false
+      until: (tailscale_status.stdout | from_json).BackendState not in ['NoState', 'Starting']
+      retries: 15
+      delay: 2
+
+    - name: Record Tailscale state
+      ansible.builtin.set_fact:
+        tailscale_backend_state: "{{ (tailscale_status.stdout | from_json).BackendState }}"
+
+    - name: Explain states requiring manual attention
+      ansible.builtin.assert:
+        that:
+          - tailscale_backend_state in ['Running', 'NeedsLogin']
+        fail_msg: >-
+          Tailscale state is {{ tailscale_backend_state }}. If device approval is
+          required, approve it in the Tailscale admin console; otherwise inspect
+          tailscale status on the server before retrying.
+
+    - name: Authenticate a new or logged-out device
+      when: tailscale_backend_state == 'NeedsLogin'
+      block:
+        - name: Require a vaulted auth key
+          ansible.builtin.assert:
+            that:
+              - vault_tailscale_auth_key is defined
+              - vault_tailscale_auth_key | default('') | length > 0
+            fail_msg: Provide vault_tailscale_auth_key through an encrypted Ansible Vault file.
+
+        - name: Create a temporary key file
+          ansible.builtin.tempfile:
+            state: file
+            path: /run
+            prefix: tailscale-auth-
+          register: tailscale_key_file
+
+        - name: Write the auth key
+          ansible.builtin.copy:
+            content: "{{ vault_tailscale_auth_key }}"
+            dest: "{{ tailscale_key_file.path }}"
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+
+        - name: Connect the server to the tailnet
+          ansible.builtin.command:
+            argv:
+              - tailscale
+              - up
+              - "--auth-key=file:{{ tailscale_key_file.path }}"
+              - --accept-dns=false
+              - --timeout=60s
+          register: tailscale_login
+          no_log: true
+
+      rescue:
+        - name: Report that authentication did not complete
+          ansible.builtin.fail:
+            msg: >-
+              Tailscale authentication did not complete. Check the Vault key,
+              network connectivity, device approval, and tailscale status on the
+              server. The key is hidden from the logs.
+
+      always:
+        - name: Remove the temporary key file
+          ansible.builtin.file:
+            path: "{{ tailscale_key_file.path }}"
+            state: absent
+          when:
+            - tailscale_key_file is defined
+            - tailscale_key_file.path is defined
+
+    - name: Verify that Tailscale is connected
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - status
+          - --json
+          - --peers=false
+      register: tailscale_connected
+      changed_when: false
+      until: (tailscale_connected.stdout | from_json).BackendState == 'Running'
+      retries: 10
+      delay: 3

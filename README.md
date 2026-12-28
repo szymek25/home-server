@@ -208,6 +208,53 @@ systemctl is-active smbd
 This simulates an unavailable mount; it does not replace a separate test
 of booting with the disk physically disconnected.
 
+## Connect Tailscale
+
+`configure_tailscale.yml` installs the official Ubuntu package and runs
+Tailscale as a host service. It does not configure an exit node, subnet
+routes, or Tailscale SSH. Existing OpenSSH remains in use. On first login
+it disables accepting Tailscale DNS settings to avoid changing server DNS.
+
+Create a one-off, non-ephemeral auth key in the Tailscale admin console.
+Do not post it in chat or type it as a shell argument. On the Mac, create
+an encrypted file, for example:
+
+```sh
+EDITOR=nano ansible-vault create tailscale_vm.vault.yml
+```
+
+Choose a strong Vault password and store it separately. In the editor,
+enter the following YAML, replacing the placeholder with your auth key,
+then save and exit:
+
+```yaml
+vault_tailscale_auth_key: "YOUR_AUTH_KEY"
+```
+
+On the Mac, check syntax and run the playbook:
+
+```sh
+ansible-playbook -i inventory.yml configure_tailscale.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_tailscale.yml --limit vm --ask-become-pass --ask-vault-pass -e @tailscale_vm.vault.yml
+```
+
+The key is only used when login is needed. The playbook temporarily places
+it in a root-only file under `/run`, then removes that file; an interrupted
+run may leave it there until cleanup or reboot. One-off keys cannot be used
+again: create a new key and update the Vault file if a fresh login is
+required. Auth-key expiry and device-key expiry are separate.
+
+On the VM, check connectivity:
+
+```sh
+tailscale status
+tailscale ip -4
+```
+
+Install Tailscale on the client and sign in to the same tailnet. Review
+tailnet access policies: Tailscale also manages firewall rules, so don't
+rely on UFW alone to restrict which tailnet devices can access the server.
+
 ## Prepare Disk B
 
 Disk B's device path and size range are set in `host_vars/vm.yml`. Its USB
