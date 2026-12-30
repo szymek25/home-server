@@ -11,6 +11,12 @@ services:
         target: /data
         bind:
           create_host_path: false
+      - type: bind
+        source: "{{ disk_a_mount_point }}/external"
+        target: /external
+        read_only: true
+        bind:
+          create_host_path: false
       - /var/lib/immich/cache:/cache
       - /etc/localtime:/etc/localtime:ro
     ports:

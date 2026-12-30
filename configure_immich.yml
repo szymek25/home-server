@@ -46,6 +46,19 @@
           - not immich_upload_directory.stat.islnk | default(false)
         fail_msg: Create the Immich directory on Disk A before continuing.
 
+    - name: Inspect the external library directory
+      ansible.builtin.stat:
+        path: "{{ disk_a_mount_point }}/external"
+        follow: false
+      register: immich_external_directory
+
+    - name: Require an existing external library directory
+      ansible.builtin.assert:
+        that:
+          - immich_external_directory.stat.isdir | default(false)
+          - not immich_external_directory.stat.islnk | default(false)
+        fail_msg: Create the external directory on Disk A before continuing.
+
     - name: Check the external port
       ansible.builtin.assert:
         that:

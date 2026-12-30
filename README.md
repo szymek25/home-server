@@ -77,8 +77,8 @@ findmnt --fstab --mountpoint /mnt/disk_a
 is mounted, then creates the external and Immich directories.
 Subdirectories under `external` can be added later.
 New directories are root-owned with mode `0755`; existing permissions are preserved.
-Samba and Immich access permissions will be configured when those services
-are set up.
+Samba access is configured separately; existing files may need permission review
+before Immich can read them.
 
 On the Mac, check syntax and apply the playbook:
 
@@ -308,7 +308,9 @@ Add `-e ansible_host=TAILSCALE_IP` if using the VM's Tailscale address.
 `group_vars/photo_servers.yml` and its PostgreSQL and Valkey containers.
 Configure the shared Nginx proxy first. Uploads go to Disk A's `immich` directory;
 PostgreSQL and caches live under `/var/lib/immich` on the OS filesystem.
-The playbook does not import photos or configure an external library.
+Disk A's `external` directory is mounted read-only at `/external` in the
+Immich server container. The playbook does not import photos or create an
+external library in Immich.
 
 The Immich containers use no Docker restart policy. `immich.service` runs the
 stack, verifies Disk A's UUID and filesystem before startup, and stops when
@@ -347,6 +349,88 @@ Add `-e ansible_host=TAILSCALE_IP` when connecting to the VM over Tailscale.
 The first run downloads several images and may take a while. Once complete,
 visit `http://SERVER_ADDRESS:2283` on the LAN or tailnet and create the
 initial administrator account promptly.
+
+### Set up the external library
+
+Upload photos to the writable `external` Samba share. In Immich, sign in as
+an administrator, open **Administration > External Libraries**, create a
+library for the desired user, and add `/external` as its folder. Select
+**Scan New Library Files** from the library's menu. See the
+[Immich external library guide](https://docs.immich.app/guides/external-library/).
+Immich cannot delete these originals or write XMP sidecars to the read-only
+mount. Existing files and directories must also be readable and traversable by
+the Immich container; Samba access alone does not guarantee this.
+
+On the VM, verify the mount:
+
+```sh
+sudo docker inspect immich_server --format '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}'
+```
+
+The line for `/external` should show the Disk A `external` directory as its
+source and `false` for write access. Check that the library scan finds a
+sample photo; review file and directory permissions if it does not.
+
+### Create albums from external folders
+
+The [Immich Folder Album Creator](https://github.com/Salvoxia/immich-folder-album-creator)
+can create albums from photos already scanned into Immich. Version `3.0.0`
+supports Immich v4. The following runs it manually; it does not install a
+service or schedule automatic runs.
+
+1. Complete the external library scan first. Back up the Immich database and
+   media before making bulk changes. In the Immich account that owns the
+   external library, create an API key; review the
+   [upstream permission guidance](https://github.com/Salvoxia/immich-folder-album-creator/tree/3.0.0#creating-an-api-key)
+   and avoid permissions for operations you do not intend to use.
+2. On the Mac, save only the key value in a private file outside this
+   repository:
+
+   ```sh
+   umask 077
+   nano "$HOME/.immich-album-api-key"
+   chmod 600 "$HOME/.immich-album-api-key"
+   ```
+
+   Save and exit; use no quotes or `API_KEY=` prefix. Do not share the key
+   or put it in a command. If the key is stored elsewhere, adjust the source
+   path in the command below.
+3. Preview the proposed albums. On a Mac with Podman, replace
+   `SERVER_ADDRESS` with the Immich server's reachable IP address:
+
+   ```sh
+   podman run --rm \
+     --user "$(id -u):$(id -g)" \
+     --mount "type=bind,src=$HOME/.immich-album-api-key,dst=/run/secrets/immich-api-key,readonly" \
+     -e API_KEY_FILE=/run/secrets/immich-api-key \
+     -e API_URL=http://SERVER_ADDRESS:2283/api \
+     -e ROOT_PATH=/external \
+     -e ALBUM_LEVELS=2 \
+     -e 'ALBUM_SEPARATOR= - ' \
+     -e FIND_ASSETS_IN_ALBUMS=1 \
+     -e UNATTENDED=0 \
+     salvoxia/immich-folder-album-creator:3.0.0
+   ```
+
+   HTTP exposes the API key to the network. Prefer the server's Tailscale IP
+   when it is reachable from Podman, so traffic is encrypted between devices.
+   The Podman container uses its own network, not `immich_default`.
+
+   With two levels, `/external/Dom - instalacje/Heating` becomes the flat
+   album `Dom - instalacje - Heating`. Photos directly in
+   `/external/komunia` become an album named `komunia`. Deeper folders are
+   grouped under their second-level album, and photos directly in a parent
+   folder can form a separate parent album. Empty folders create no albums.
+   The preview includes assets already in albums; matching existing album
+   names may be reused. Review it before proceeding.
+4. To create the previewed albums, repeat the command with
+   `-e UNATTENDED=1` instead of `-e UNATTENDED=0`. Check the results in Immich.
+   Repeat the scan and command when new photos are added. This create-only
+   configuration does not synchronize folder removals or delete albums.
+   Revoke the API key when it is no longer needed.
+
+The creator accesses Immich's API, so it does not need the photo directory
+mounted into its own container. Immich's `/external` mount remains read-only.
 
 ### Import a Google Photos Takeout
 
