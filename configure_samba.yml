@@ -55,9 +55,7 @@
         path: "{{ disk_a_mount_point }}/{{ item }}"
         follow: false
       loop:
-        - incoming_takeout
-        - photo_vault
-        - photo_vault/external
+        - external
       register: samba_directories
 
     - name: Require existing directories, not symbolic links
@@ -127,28 +125,22 @@
         daemon_reload: true
       when: samba_systemd_override is changed
 
-    - name: Give the Samba user access to writable share roots
+    - name: Give the Samba user access to the external share root
       ansible.posix.acl:
-        path: "{{ disk_a_mount_point }}/{{ item }}"
+        path: "{{ disk_a_mount_point }}/external"
         entity: "{{ samba_user }}"
         etype: user
         permissions: rwx
         state: present
-      loop:
-        - incoming_takeout
-        - photo_vault/external
 
-    - name: Give the Samba user access to newly created files and directories
+    - name: Give the Samba user access to new external files and directories
       ansible.posix.acl:
-        path: "{{ disk_a_mount_point }}/{{ item }}"
+        path: "{{ disk_a_mount_point }}/external"
         entity: "{{ samba_user }}"
         etype: user
         permissions: rwx
         default: true
         state: present
-      loop:
-        - incoming_takeout
-        - photo_vault/external
 
     - name: Install the validated Samba configuration
       ansible.builtin.template:

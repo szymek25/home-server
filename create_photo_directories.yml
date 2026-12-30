@@ -6,10 +6,7 @@
 
   vars:
     photo_directories:
-      - incoming_takeout
-      - photo_vault
-      - photo_vault/google_initial
-      - photo_vault/external
+      - external
       - immich
 
   tasks:

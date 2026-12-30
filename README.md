@@ -74,8 +74,8 @@ findmnt --fstab --mountpoint /mnt/disk_a
 ## Create photo directories
 
 `create_photo_directories.yml` verifies that the expected Disk A filesystem
-is mounted, then creates the incoming Takeout, photo vault, and Immich
-directories. Subdirectories under `photo_vault/external` can be added later.
+is mounted, then creates the external and Immich directories.
+Subdirectories under `external` can be added later.
 New directories are root-owned with mode `0755`; existing permissions are preserved.
 Samba and Immich access permissions will be configured when those services
 are set up.
@@ -128,18 +128,20 @@ First configure and review the firewall. `configure_samba.yml` requires an
 active UFW firewall with a default deny-incoming policy, but this check does
 not detect overly broad allow rules. Review the full UFW rule list.
 
-The playbook configures three authenticated shares:
+The playbook configures two authenticated shares:
 
-* `incoming_takeout`: writable.
-* `external`: writable and points to `photo_vault/external`.
-* `photo_vault`: read-only, including the `external` folder. Files in that
-  folder are still writable through the separate `external` share.
+* `external`: writable and points to Disk A's `external` directory.
+* `immich_library`: read-only access to `immich/library` once Immich has
+  created it. This exposes readable library files for all Immich users to the
+  configured Samba user, not just one Immich account. It is separate from
+  `external`; do not modify Immich-managed files outside Immich.
 
 It replaces `/etc/samba/smb.conf` with the managed configuration (saving a
 backup when changed). The account in the host's `samba_user` variable must
-already exist on Linux. Access is granted to the roots of the two writable
-shares; existing files may have more restrictive permissions and need
-separate review.
+already exist on Linux. Access is granted to the writable share root;
+existing files may have more restrictive permissions and need
+separate review. The Immich share does not change filesystem permissions, so
+some files may not be readable by the Samba user.
 
 The service checks Disk A's UUID and filesystem type before starting and
 whenever a client connects to a share. It is also bound to the Disk A mount
@@ -306,7 +308,7 @@ Add `-e ansible_host=TAILSCALE_IP` if using the VM's Tailscale address.
 `group_vars/photo_servers.yml` and its PostgreSQL and Valkey containers.
 Configure the shared Nginx proxy first. Uploads go to Disk A's `immich` directory;
 PostgreSQL and caches live under `/var/lib/immich` on the OS filesystem.
-Existing photos are not imported or exposed as an external library yet.
+The playbook does not import photos or configure an external library.
 
 The Immich containers use no Docker restart policy. `immich.service` runs the
 stack, verifies Disk A's UUID and filesystem before startup, and stops when
@@ -345,6 +347,80 @@ Add `-e ansible_host=TAILSCALE_IP` when connecting to the VM over Tailscale.
 The first run downloads several images and may take a while. Once complete,
 visit `http://SERVER_ADDRESS:2283` on the LAN or tailnet and create the
 initial administrator account promptly.
+
+### Import a Google Photos Takeout
+
+This procedure uploads from the Mac into Immich-managed storage, not
+`external`. Immich stores originals under its own upload directory; the
+read-only `immich_library` Samba share can be used to inspect library files.
+Do not modify those files outside Immich.
+
+1. Keep all Takeout ZIPs and phone originals. Check available space on the Mac
+   and server, confirm Disk A is mounted, and make and test a backup of any
+   existing Immich database and media before importing. If a VM host restarted
+   unexpectedly, investigate and resolve the cause before a large import.
+2. Install [immich-go](https://github.com/simulot/immich-go) on the Mac and
+   check `immich-go --version`. We tested v0.32.0 with Immich v4.0.1, but
+   upstream advertises v2/v3 compatibility, not v4. Check compatibility again
+   after upgrades and test with a small export first.
+3. In the Immich account that should own the photos, create a temporary API
+   key. See the [immich-go permissions documentation](https://github.com/simulot/immich-go/blob/main/docs/installation.md#api-permissions).
+   Some permissions are powerful; review them and revoke the key after import.
+4. On the Mac, create a private config **outside this repository**:
+
+   ```sh
+   umask 077
+   nano "$HOME/immich-import.yaml"
+   ```
+
+   Enter the following, replacing the placeholders locally. Use the VM's
+   Tailscale address when connecting over Tailscale:
+
+   ```yaml
+   upload:
+     server: "http://SERVER_ADDRESS:2283"
+     api-key: "YOUR_TEMPORARY_API_KEY"
+   ```
+
+   Save and exit. Never put the key in Git, a command argument, or chat. LAN
+   HTTP is unencrypted; Tailscale encrypts traffic between its devices. If an
+   older importer config exists inside the repository, keep it out of Git and
+   revoke any key that may have been exposed.
+5. First simulate the import, replacing the path with the Takeout ZIP:
+
+   ```sh
+   immich-go --config "$HOME/immich-import.yaml" upload from-google-photos \
+     --dry-run --pause-immich-jobs=false --no-ui --on-errors=stop \
+     "$HOME/Downloads/takeout-example.zip"
+   ```
+
+   Supply all ZIPs from the same Takeout export as separate quoted arguments.
+   Review the asset, sidecar, discarded, and error counts. Dry-run output may
+   say "uploaded", but the run is simulated. Review unmatched files and
+   importer options; do not assume every file was included.
+6. If the results are acceptable, run the same command without simulation:
+
+   ```sh
+   immich-go --config "$HOME/immich-import.yaml" upload from-google-photos \
+     --dry-run=false --pause-immich-jobs=false --no-ui --on-errors=stop \
+     "$HOME/Downloads/takeout-example.zip"
+   ```
+
+   Again supply all ZIPs in the export. This keeps Immich jobs running and
+   stops the importer on errors. If interrupted or errors occur, inspect the
+   report and logs before deciding how to resume; protect logs that may contain
+   private filenames or metadata.
+7. Check the report and sample photos, videos, dates, and albums in Immich.
+   Thumbnail generation may take time; check **Administration > Jobs** for
+   pending or failed work. Test restoring the database and media together
+   before removing any originals. Revoke the temporary API key and securely
+   remove the local config when no longer needed.
+
+Before full phone backup, test one photo present both on the phone and in the
+same Immich account: back up only a test album containing that photo, then
+check the web timeline for a second copy. A successful one-photo test does not
+guarantee every duplicate will be caught: edited or re-encoded versions can
+have different file contents.
 
 To migrate an existing library from the VM to bare metal, back up and restore
 the Immich database and its media files together, following the Immich restore
