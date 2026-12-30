@@ -1,0 +1,39 @@
+#!/bin/bash
+set -euo pipefail
+
+source /usr/local/lib/home-photo-backup-common
+require_root_and_lock
+
+if mount_info=$(findmnt --noheadings --raw --mountpoint "$disk_b" --output UUID,FSTYPE); then
+    verify_disk "$disk_b" "$disk_b_uuid" B
+    echo "Disk B is already mounted at $disk_b."
+    exit 0
+else
+    status=$?
+    if [ "$status" -ne 1 ]; then
+        echo "Could not inspect the Disk B mount." >&2
+        exit "$status"
+    fi
+fi
+
+if [ ! -d "$disk_b" ] || [ -L "$disk_b" ]; then
+    echo "The Disk B mount point is missing or is a symbolic link." >&2
+    exit 1
+fi
+contents=$(find "$disk_b" -mindepth 1 -maxdepth 1 -print -quit)
+if [ -n "$contents" ]; then
+    echo "The unmounted Disk B directory is not empty." >&2
+    exit 1
+fi
+if ! fstab_info=$(findmnt --fstab --noheadings --raw --mountpoint "$disk_b" --output SOURCE,FSTYPE); then
+    echo "Disk B is not configured in fstab." >&2
+    exit 1
+fi
+if [ "$fstab_info" != "UUID=$disk_b_uuid ext4" ]; then
+    echo "The Disk B fstab entry has an unexpected source or filesystem type." >&2
+    exit 1
+fi
+
+mount "$disk_b"
+verify_disk "$disk_b" "$disk_b_uuid" B
+echo "Disk B mounted at $disk_b."

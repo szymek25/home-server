@@ -30,7 +30,7 @@ Backup & Import Workflows:
 
 import_takeout.sh: Extracts .zip files from incoming_takeout/ and syncs new files to photo_vault/google_initial/ without duplicates (rsync --ignore-existing).
 
-cold_backup.sh: Verifies /mnt/disk_b is mounted, dumps the Immich PostgreSQL database (.sql.gz), performs an incremental rsync from Disk A to Disk B using --backup --backup-dir=/mnt/disk_b/_deleted/$(date +%F), runs sync, and unmounts /mnt/disk_b.
+cold_backup.sh: Verifies /mnt/disk_b is mounted, dumps the Immich PostgreSQL database (.sql.gz), performs an incremental rsync from Disk A to Disk B using --backup --backup-dir=/mnt/disk_b/_deleted/$(date +%F), runs sync, and leaves /mnt/disk_b mounted with a reminder to run unmount_backup.
 
 Development & VM Testing Guidelines
 

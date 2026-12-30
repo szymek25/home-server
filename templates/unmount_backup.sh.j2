@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+
+source /usr/local/lib/home-photo-backup-common
+require_root_and_lock
+
+if findmnt --noheadings --raw --mountpoint "$disk_b" --output UUID,FSTYPE >/dev/null; then
+    verify_disk "$disk_b" "$disk_b_uuid" B
+else
+    status=$?
+    if [ "$status" -eq 1 ]; then
+        echo "Disk B is already unmounted."
+        exit 0
+    fi
+    echo "Could not inspect the Disk B mount." >&2
+    exit "$status"
+fi
+
+exec 7<"$disk_b"
+verify_disk "$disk_b" "$disk_b_uuid" B
+sync -f "$disk_b"
+exec 7<&-
+umount "$disk_b"
+echo "Disk B is unmounted and can be disconnected."

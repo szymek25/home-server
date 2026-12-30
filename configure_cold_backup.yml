@@ -1,0 +1,86 @@
+---
+- name: Install cold backup scripts
+  hosts: photo_servers
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Validate the backup disk configuration
+      ansible.builtin.assert:
+        that:
+          - disk_a_uuid is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+          - disk_b_uuid is match('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+          - disk_a_uuid | lower != disk_b_uuid | lower
+          - disk_a_mount_point is match('^/[^/].*[^/]$')
+          - disk_b_mount_point is match('^/[^/].*[^/]$')
+          - disk_a_mount_point != disk_b_mount_point
+          - not disk_a_mount_point.startswith(disk_b_mount_point ~ '/')
+          - not disk_b_mount_point.startswith(disk_a_mount_point ~ '/')
+        fail_msg: Configure distinct ext4 UUIDs and non-overlapping absolute disk mount points.
+
+    - name: Install rsync
+      ansible.builtin.package:
+        name: rsync
+        state: present
+
+    - name: Install shared backup configuration
+      ansible.builtin.template:
+        src: templates/cold-backup-common.sh.j2
+        dest: /usr/local/lib/home-photo-backup-common
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Install backup scripts
+      ansible.builtin.template:
+        src: "templates/{{ item }}.sh.j2"
+        dest: "/usr/local/bin/{{ item }}"
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - mount_backup
+        - cold_backup
+        - unmount_backup
+
+    - name: Look up the login user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ ansible_user }}"
+
+    - name: Record the login user's home directory
+      ansible.builtin.set_fact:
+        backup_user_home: "{{ ansible_facts.getent_passwd[ansible_user][4] }}"
+        backup_user_gid: "{{ ansible_facts.getent_passwd[ansible_user][2] }}"
+
+    - name: Validate the login user's home directory
+      ansible.builtin.assert:
+        that:
+          - backup_user_home is match('^/[^/].*')
+        fail_msg: The login user must have an absolute, non-root home directory.
+
+    - name: Inspect the scripts readme
+      ansible.builtin.stat:
+        path: "{{ backup_user_home }}/HOME_PHOTO_SCRIPTS.txt"
+        follow: false
+      register: backup_scripts_readme
+
+    - name: Reject an unexpected scripts readme
+      ansible.builtin.assert:
+        that:
+          - not backup_scripts_readme.stat.exists or (backup_scripts_readme.stat.isreg | default(false) and not backup_scripts_readme.stat.islnk | default(false))
+          - not backup_scripts_readme.stat.islnk | default(false)
+        fail_msg: Inspect the scripts readme path before continuing.
+
+    - name: Document the available scripts in the user's home directory
+      ansible.builtin.blockinfile:
+        path: "{{ backup_user_home }}/HOME_PHOTO_SCRIPTS.txt"
+        create: true
+        owner: "{{ ansible_user }}"
+        group: "{{ backup_user_gid }}"
+        mode: '0644'
+        marker: "# {mark} ANSIBLE MANAGED HOME PHOTO SCRIPTS"
+        block: |
+          sudo mount_backup  - Mount the configured cold backup disk.
+          sudo cold_backup   - Pause Immich and Samba, back up Disk A and the database; Disk B stays mounted.
+          sudo unmount_backup - Safely unmount the configured cold backup disk.

@@ -1,0 +1,145 @@
+#!/bin/bash
+set -euo pipefail
+
+source /usr/local/lib/home-photo-backup-common
+require_root_and_lock
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+# Open directories keep the filesystems busy until all writes have completed.
+exec 7<"$disk_b"
+exec 8<"$disk_a"
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+if ! systemctl is-active --quiet immich; then
+    echo "The Immich service must be active before starting a backup." >&2
+    exit 1
+fi
+smb_state=$(systemctl show --property=ActiveState --value smbd)
+case "$smb_state" in
+    active|inactive) ;;
+    *)
+        echo "Samba is in an unexpected state: $smb_state" >&2
+        exit 1
+        ;;
+esac
+
+for directory in "$disk_a/immich" "$disk_a/external"; do
+    if [ ! -d "$directory" ] || [ -L "$directory" ]; then
+        echo "Expected Disk A directory is missing or is a symbolic link: $directory" >&2
+        exit 1
+    fi
+done
+
+for directory in "$disk_b/files" "$disk_b/_deleted"; do
+    if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
+        echo "Unexpected backup directory: $directory" >&2
+        exit 1
+    fi
+    mkdir -p -- "$directory"
+done
+
+database="$disk_b/immich-database.sql.gz"
+if [ -L "$database" ] || { [ -e "$database" ] && [ ! -f "$database" ]; }; then
+    echo "Unexpected database backup path: $database" >&2
+    exit 1
+fi
+
+temporary_dump=$(mktemp "$disk_b/.immich-database.XXXXXXXX.sql.gz")
+restore_immich=0
+restore_samba=0
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [ -n "$temporary_dump" ]; then
+        if ! rm -f -- "$temporary_dump"; then
+            echo "Could not remove the temporary database dump: $temporary_dump" >&2
+            status=1
+        fi
+    fi
+    if [ "$restore_immich" -eq 1 ]; then
+        echo "Restoring the Immich service."
+        if ! systemctl start immich; then
+            echo "Could not restart Immich; inspect the service and start it manually." >&2
+            status=1
+        fi
+    fi
+    if [ "$restore_samba" -eq 1 ]; then
+        echo "Restoring the Samba service."
+        if ! systemctl start smbd; then
+            echo "Could not restart Samba; inspect the service and start it manually." >&2
+            status=1
+        fi
+    fi
+    if [ "$status" -eq 0 ]; then
+        echo "Backup complete; service starts requested."
+    fi
+    echo "REMINDER: Disk B is still mounted; run 'sudo unmount_backup' before disconnecting it."
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ "$smb_state" = active ]; then
+    echo "Stopping Samba."
+    restore_samba=1
+    systemctl stop smbd
+fi
+
+echo "Stopping Immich."
+restore_immich=1
+systemctl stop immich
+
+for service in immich smbd; do
+    state=$(systemctl show --property=ActiveState --value "$service")
+    if [ "$state" != inactive ]; then
+        echo "The $service service did not stop: $state" >&2
+        exit 1
+    fi
+done
+for container in immich_server immich_machine_learning immich_redis immich_postgres; do
+    running=$(docker ps --quiet --filter "name=^/$container$")
+    if [ -n "$running" ]; then
+        echo "Container $container is still running; refusing to back up." >&2
+        exit 1
+    fi
+done
+
+echo "Starting PostgreSQL for the database dump."
+docker start immich_postgres >/dev/null
+ready=0
+for attempt in {1..60}; do
+    if docker exec immich_postgres sh -c \
+        'exec pg_isready --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+    echo "PostgreSQL did not become ready within 60 seconds." >&2
+    exit 1
+fi
+
+echo "Dumping the Immich database."
+docker exec immich_postgres sh -c \
+    'exec pg_dump --clean --if-exists --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' |
+    gzip >"$temporary_dump"
+gzip -t "$temporary_dump"
+
+history=$(mktemp -d "$disk_b/_deleted/$(date +%F)-XXXXXXXX")
+echo "Copying Disk A; replaced and deleted files go to $history."
+rsync -aHAX --numeric-ids --delete --backup --backup-dir="$history/files" \
+    -- "$disk_a/" "$disk_b/files/"
+
+if [ -f "$database" ]; then
+    ln -- "$database" "$history/immich-database.sql.gz"
+fi
+mv -f -- "$temporary_dump" "$database"
+temporary_dump=
+
+sync -f "$disk_b"
+exec 7<&-
+exec 8<&-

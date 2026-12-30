@@ -608,3 +608,68 @@ findmnt --mountpoint /mnt/disk_b
 
 The second command produces no output and returns exit status 1 when Disk B
 is not mounted. Mount it manually when needed and unmount it before disconnecting.
+
+## Cold backup
+
+After configuring Disk B and starting Immich, install the backup scripts:
+
+```sh
+bash tests/cold_backup_safety.sh
+ansible-playbook -i inventory.yml configure_cold_backup.yml --limit vm --syntax-check
+ansible-playbook -i inventory.yml configure_cold_backup.yml --limit vm --ask-become-pass
+```
+
+The first command runs isolated backup safety tests; it does not stop services,
+mount or write to either disk. Also test the actual workflow on the VM.
+
+The playbook installs `mount_backup`, `cold_backup` and `unmount_backup` in
+`/usr/local/bin` and adds a short list of scripts to
+`~/HOME_PHOTO_SCRIPTS.txt` for the inventory login user. It does not mount a
+disk or run a backup. After mounting Disk B for browsing or restoration, use
+`sudo unmount_backup` before disconnecting it. It verifies the disk, flushes
+pending writes and unmounts it; it also succeeds if the disk is already
+unmounted.
+
+Before the first backup, with Disk B unmounted, check that `sudo cold_backup`
+fails and does not create backup files in the unmounted mount point. Then
+connect Disk B and run:
+
+```sh
+sudo mount_backup
+findmnt --mountpoint /mnt/disk_b
+sudo cold_backup
+systemctl is-active immich smbd
+sudo unmount_backup
+```
+
+Check that the service states match their states before the backup; Immich
+may take additional time to become ready.
+
+Both scripts verify Disk B's configured UUID and ext4 filesystem. The backup
+also verifies Disk A's UUID and expected directories. Immich must be running
+before the backup starts. The script stops Samba if it was running, stops the
+Immich service and all its containers, starts only PostgreSQL for the database
+dump, and copies Disk A to `/mnt/disk_b/files/` with rsync. It preserves
+Linux metadata. Replaced and deleted files and the previous database dump are
+retained under a unique `/mnt/disk_b/_deleted/DATE-.../` directory for each
+run; these directories are not complete snapshots and are not pruned
+automatically. Monitor Disk B's free space. The latest database dump is
+`/mnt/disk_b/immich-database.sql.gz`.
+
+Immich and Samba remain unavailable during the copy. Do not start them
+manually or modify Disk A through other processes until the backup finishes.
+Stopping Samba interrupts active file transfers. The database dump precedes
+the file copy.
+
+On success, the script flushes pending writes but leaves Disk B mounted so
+you can inspect the backup; it prints a reminder to run `sudo unmount_backup`
+before disconnecting. It attempts to restore
+Immich and any previously running Samba service on success, error, or
+interrupt. It reports restart failures, but cannot recover services after a
+power loss or forced termination. Check their status if the process is
+interrupted. If a backup step fails, Disk B remains mounted and the rsync
+mirror may be partially updated; resolve the error and rerun, or run
+`sudo unmount_backup` before disconnecting. Regularly test recovery of both photos and
+the database on a separate system; do not test database restoration against
+your live instance. The backup is unencrypted, and macOS requires additional
+software to read the ext4 disk directly.

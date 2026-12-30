@@ -1,0 +1,28 @@
+disk_a={{ disk_a_mount_point | quote }}
+disk_b={{ disk_b_mount_point | quote }}
+disk_a_uuid={{ disk_a_uuid | quote }}
+disk_b_uuid={{ disk_b_uuid | quote }}
+
+require_root_and_lock() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "Run this script with sudo." >&2
+        exit 1
+    fi
+    exec 9>/run/lock/home-photo-backup.lock
+    if ! flock -n 9; then
+        echo "Another home photo backup operation is running." >&2
+        exit 1
+    fi
+}
+
+verify_disk() {
+    local mount_point=$1 expected_uuid=$2 name=$3 mount_info
+    if ! mount_info=$(findmnt --noheadings --raw --mountpoint "$mount_point" --output UUID,FSTYPE); then
+        echo "Disk $name is not mounted at $mount_point." >&2
+        return 1
+    fi
+    if [ "$mount_info" != "$expected_uuid ext4" ]; then
+        echo "Disk $name has an unexpected UUID or filesystem type at $mount_point." >&2
+        return 1
+    fi
+}
