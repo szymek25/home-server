@@ -2,6 +2,7 @@ disk_a={{ disk_a_mount_point | quote }}
 disk_b={{ disk_b_mount_point | quote }}
 disk_a_uuid={{ disk_a_uuid | quote }}
 disk_b_uuid={{ disk_b_uuid | quote }}
+restore_marker_name=.home-photo-restore-incomplete
 
 require_root_and_lock() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -25,4 +26,28 @@ verify_disk() {
         echo "Disk $name has an unexpected UUID or filesystem type at $mount_point." >&2
         return 1
     fi
+}
+
+require_services_stopped() {
+    local service state container running
+    for service in immich smbd; do
+        state=$(systemctl show --property=ActiveState --value "$service")
+        case "$state" in
+            inactive|failed) ;;
+            *)
+                echo "The $service service is $state; stop it first with: sudo systemctl stop $service" >&2
+                return 1
+                ;;
+        esac
+    done
+    if ! command -v docker >/dev/null; then
+        return 0
+    fi
+    for container in immich_server immich_machine_learning immich_redis immich_postgres; do
+        running=$(docker ps --quiet --filter "name=^/$container$")
+        if [ -n "$running" ]; then
+            echo "Container $container is running; stop it first." >&2
+            return 1
+        fi
+    done
 }

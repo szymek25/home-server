@@ -25,6 +25,11 @@ case "$smb_state" in
         ;;
 esac
 
+if [ -e "$disk_a/$restore_marker_name" ] || [ -L "$disk_a/$restore_marker_name" ]; then
+    echo "A file restore onto Disk A is incomplete; finish it with sudo restore_files before backing up." >&2
+    exit 1
+fi
+
 for directory in "$disk_a/immich" "$disk_a/external"; do
     if [ ! -d "$directory" ] || [ -L "$directory" ]; then
         echo "Expected Disk A directory is missing or is a symbolic link: $directory" >&2

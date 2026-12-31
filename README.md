@@ -615,14 +615,17 @@ After configuring Disk B and starting Immich, install the backup scripts:
 
 ```sh
 bash tests/cold_backup_safety.sh
+bash tests/restore_safety.sh
 ansible-playbook -i inventory.yml configure_cold_backup.yml --limit vm --syntax-check
 ansible-playbook -i inventory.yml configure_cold_backup.yml --limit vm --ask-become-pass
 ```
 
-The first command runs isolated backup safety tests; it does not stop services,
-mount or write to either disk. Also test the actual workflow on the VM.
+The first two commands run isolated backup and restore safety tests; they do
+not stop services, mount or write to either disk. Also test the actual
+workflow on the VM.
 
-The playbook installs `mount_backup`, `cold_backup` and `unmount_backup` in
+The playbook installs `mount_backup`, `cold_backup`, `unmount_backup`,
+`restore_files` and `restore_database` in
 `/usr/local/bin` and adds a short list of scripts to
 `~/HOME_PHOTO_SCRIPTS.txt` for the inventory login user. It does not mount a
 disk or run a backup. After mounting Disk B for browsing or restoration, use
@@ -673,3 +676,107 @@ mirror may be partially updated; resolve the error and rerun, or run
 the database on a separate system; do not test database restoration against
 your live instance. The backup is unencrypted, and macOS requires additional
 software to read the ext4 disk directly.
+
+## Restore from cold backup
+
+Practise this on the VM first by attaching a blank virtual disk as a new
+Disk A. Two scripts do the restore; the playbooks still handle disk and
+service setup:
+
+- `restore_files` copies `/mnt/disk_b/files/` onto Disk A. It only writes to
+  a newly prepared Disk A (empty apart from `lost+found`). While it runs, it
+  keeps a `.home-photo-restore-incomplete` marker on Disk A. If interrupted,
+  run it again to resume; `cold_backup` and `restore_database` refuse to run
+  while the marker exists.
+- `restore_database` replaces the Immich database with a dump from Disk B,
+  by default `/mnt/disk_b/immich-database.sql.gz`. To use an older dump, pass
+  its path, for example one kept in a `_deleted` directory. It asks you to
+  type `RESTORE`, then moves the current database to
+  `/var/lib/immich/postgres.before-restore-DATE` instead of deleting it.
+  PostgreSQL initializes a new empty database and the dump is restored in a
+  single transaction. If anything fails, the script puts the previous
+  database back.
+
+Both scripts verify both disks and refuse to run while Immich, Samba or the
+Immich containers are running.
+
+**Restore the database together with the files.** The database lives on the
+OS disk, so after losing only Disk A it is newer than the restored files. It
+would reference photos uploaded since the last backup that no longer exist,
+and the phone app would not upload them again. Restoring the matching dump
+makes the files and database consistent: changes since the backup are lost,
+but the phone app can upload photos still on the phone again. Keep
+`immich_version` the same as when the backup was made, or newer; Immich
+migrates an older database on startup, but cannot use a newer one.
+
+### Replace a failed Disk A
+
+1. Stop the services. They cannot start without the old disk anyway, but
+   stopping them ends their retry loop:
+
+   ```sh
+   sudo systemctl stop immich smbd
+   ```
+
+2. Update `disk_a_device` and its size range in `host_vars`, then prepare the
+   new disk as in [Prepare Disk A](#prepare-disk-a). Set `disk_a_uuid` to the
+   new UUID and run `mount_disk_a.yml`. Do not run
+   `create_photo_directories.yml`; the restore creates the directories.
+3. Install the scripts with the new UUID:
+
+   ```sh
+   ansible-playbook -i inventory.yml configure_cold_backup.yml --limit vm --ask-become-pass
+   ```
+
+4. Connect Disk B and restore the files, then the database:
+
+   ```sh
+   sudo mount_backup
+   sudo restore_files
+   sudo restore_database
+   ```
+
+5. Install the new UUID in the Samba and Immich startup checks; this also
+   starts both services:
+
+   ```sh
+   ansible-playbook -i inventory.yml configure_samba.yml --limit vm --ask-become-pass
+   ansible-playbook -i inventory.yml configure_immich.yml --limit vm --ask-become-pass --ask-vault-pass -e @immich_vm.vault.yml
+   ```
+
+6. Check Immich: sign in, open recent and old photos and videos, and check
+   albums. Then run `sudo unmount_backup`. Once satisfied, delete the old
+   database directory reported by `restore_database`.
+
+### Rebuild after losing the OS disk
+
+Reinstall Ubuntu, then run the playbooks in this order:
+
+1. If Disk A was also lost, prepare it. Then mount it with `mount_disk_a.yml`.
+2. Run `configure_disk_b.yml` and `configure_cold_backup.yml`.
+3. If Disk A was lost, run `sudo mount_backup` and `sudo restore_files`.
+   Skip `create_photo_directories.yml`.
+4. Run the remaining playbooks in the order of this README, through
+   `configure_immich.yml`. This starts Immich with a new, empty database.
+5. Stop the services, restore the database and start them again:
+
+   ```sh
+   sudo systemctl stop immich smbd
+   sudo mount_backup
+   sudo restore_database
+   sudo systemctl start immich smbd
+   ```
+
+6. Check Immich as above, then run `sudo unmount_backup`.
+
+If Disk A survived, photos uploaded after the backup are still on it, but
+the restored database does not know about them and Immich will not show
+them. Upload them again from the phone app.
+
+### Recover individual files
+
+Deleted or replaced files are under `/mnt/disk_b/files/` or a
+`/mnt/disk_b/_deleted/` directory. Do not copy photos back into Disk A's
+`immich` directory: Immich does not scan it, so they would not appear.
+Upload them through Immich instead. Files in `external` can be copied back,
+then picked up by scanning the external library.

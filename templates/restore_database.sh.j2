@@ -1,0 +1,140 @@
+#!/bin/bash
+set -euo pipefail
+
+source /usr/local/lib/home-photo-backup-common
+db_dir=/var/lib/immich/postgres
+
+if [ "$#" -gt 1 ]; then
+    echo "Usage: sudo restore_database [DUMP_ON_DISK_B]" >&2
+    exit 1
+fi
+
+require_root_and_lock
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+# Open directories keep both filesystems mounted until the restore finishes.
+exec 7<"$disk_b"
+exec 8<"$disk_a"
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+require_services_stopped
+
+if [ -e "$disk_a/$restore_marker_name" ] || [ -L "$disk_a/$restore_marker_name" ]; then
+    echo "The file restore is incomplete; run sudo restore_files first." >&2
+    exit 1
+fi
+if [ ! -d "$disk_a/immich" ] || [ -L "$disk_a/immich" ]; then
+    echo "Disk A has no Immich directory; restore the files first." >&2
+    exit 1
+fi
+
+dump=$(realpath -e -- "${1:-$disk_b/immich-database.sql.gz}")
+case "$dump" in
+    "$disk_b"/*) ;;
+    *)
+        echo "The database dump must be on Disk B ($disk_b)." >&2
+        exit 1
+        ;;
+esac
+if [ ! -f "$dump" ]; then
+    echo "The database dump is not a regular file: $dump" >&2
+    exit 1
+fi
+echo "Checking the database dump."
+gzip -t -- "$dump"
+
+if [ ! -d "$db_dir" ] || [ -L "$db_dir" ]; then
+    echo "Unexpected database directory: $db_dir" >&2
+    exit 1
+fi
+if ! docker container inspect immich_postgres >/dev/null 2>&1; then
+    echo "The immich_postgres container does not exist; run configure_immich.yml first." >&2
+    exit 1
+fi
+
+stamp=$(date +%Y%m%d-%H%M%S)
+previous_db="$db_dir.before-restore-$stamp"
+if [ -e "$previous_db" ] || [ -L "$previous_db" ]; then
+    echo "$previous_db already exists." >&2
+    exit 1
+fi
+
+echo
+echo "Dump:              $dump"
+echo "Dump modified:     $(date -r "$dump" '+%F %T')"
+echo "Current database:  will be moved to $previous_db"
+echo "Immich will show the library as it was when this dump was made."
+if [ ! -t 0 ]; then
+    echo "Run this script in an interactive terminal to confirm the restore." >&2
+    exit 1
+fi
+read -r -p "Type RESTORE to continue: " answer
+if [ "$answer" != RESTORE ]; then
+    echo "Cancelled; nothing was changed."
+    exit 1
+fi
+
+moved=0
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ] && [ "$moved" -eq 1 ]; then
+        echo "Restore failed; putting the previous database back." >&2
+        if docker stop immich_postgres >/dev/null &&
+            mv -- "$db_dir" "$db_dir.failed-restore-$stamp" &&
+            mv -- "$previous_db" "$db_dir"; then
+            echo "The previous database is back in place; the failed attempt is in $db_dir.failed-restore-$stamp." >&2
+        else
+            echo "Automatic rollback failed. The previous database is in $previous_db; inspect it before starting Immich." >&2
+        fi
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mv -- "$db_dir" "$previous_db"
+moved=1
+mkdir -m 0711 -- "$db_dir"
+
+echo "Starting PostgreSQL with an empty database."
+docker start immich_postgres >/dev/null
+# During initialization PostgreSQL listens only on a local socket, so a TCP
+# check waits until the final server is ready.
+ready=0
+for attempt in {1..180}; do
+    if docker exec immich_postgres sh -c \
+        'exec pg_isready --host=127.0.0.1 --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' >/dev/null 2>&1; then
+        ready=1
+        break
+    fi
+    sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+    echo "PostgreSQL did not become ready within 180 seconds." >&2
+    exit 1
+fi
+
+tables=$(echo "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema');" |
+    docker exec -i immich_postgres sh -c \
+        'exec psql --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --no-psqlrc --tuples-only --no-align')
+if [ "$tables" != 0 ]; then
+    echo "The new database is not empty; refusing to restore into it." >&2
+    exit 1
+fi
+
+echo "Restoring the database; this may take several minutes."
+gzip -dc -- "$dump" |
+    sed "s/SELECT pg_catalog.set_config('search_path', '', false);/SELECT pg_catalog.set_config('search_path', 'public, pg_catalog', true);/g" |
+    docker exec -i immich_postgres sh -c \
+        'exec psql --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --no-psqlrc --quiet --single-transaction --set ON_ERROR_STOP=on' >/dev/null
+docker stop immich_postgres >/dev/null
+moved=0
+
+exec 7<&-
+exec 8<&-
+echo "Database restore complete. The previous database is kept in $previous_db."
+echo "Next: start the services (see the restore steps in the README), check Immich, then delete $previous_db."

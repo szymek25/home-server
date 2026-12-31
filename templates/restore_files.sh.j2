@@ -1,0 +1,54 @@
+#!/bin/bash
+set -euo pipefail
+
+source /usr/local/lib/home-photo-backup-common
+require_root_and_lock
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+# Open directories keep both filesystems mounted until the restore finishes.
+exec 7<"$disk_b"
+exec 8<"$disk_a"
+verify_disk "$disk_a" "$disk_a_uuid" A
+verify_disk "$disk_b" "$disk_b_uuid" B
+
+require_services_stopped
+
+source_dir="$disk_b/files"
+for directory in "$source_dir" "$source_dir/immich" "$source_dir/external"; do
+    if [ ! -d "$directory" ] || [ -L "$directory" ]; then
+        echo "The backup does not contain the expected directory: $directory" >&2
+        exit 1
+    fi
+done
+
+# The marker identifies a Disk A that contains only an unfinished restore.
+marker="$disk_a/$restore_marker_name"
+if [ -L "$marker" ] || { [ -e "$marker" ] && [ ! -f "$marker" ]; }; then
+    echo "Unexpected restore marker: $marker" >&2
+    exit 1
+fi
+if [ -f "$marker" ]; then
+    echo "Resuming an incomplete restore."
+else
+    contents=$(find "$disk_a" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit)
+    if [ -n "$contents" ]; then
+        echo "Disk A is not empty; restore_files only restores onto a newly prepared Disk A." >&2
+        exit 1
+    fi
+    touch -- "$marker"
+    sync -f "$disk_a"
+fi
+
+echo "Restoring files from $source_dir to $disk_a; this may take hours."
+rsync -aHAX --numeric-ids --delete \
+    --exclude=/lost+found --exclude="/$restore_marker_name" \
+    -- "$source_dir/" "$disk_a/"
+sync -f "$disk_a"
+rm -f -- "$marker"
+sync -f "$disk_a"
+
+exec 7<&-
+exec 8<&-
+echo "File restore complete."
+echo "Next: sudo restore_database, or start the services if the database does not need restoring."

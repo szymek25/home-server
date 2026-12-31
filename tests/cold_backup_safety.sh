@@ -172,6 +172,15 @@ expect_mount_failure mounted wrong_uuid
 expect_mount_failure mounted wrong_type
 
 reset_case
+touch "$tmp/a/.home-photo-restore-incomplete"
+expect_failure
+rm -f -- "$tmp/a/.home-photo-restore-incomplete"
+if [ -s "$tmp/events" ] || [ -n "$(find "$tmp/b" -mindepth 1 -print -quit)" ]; then
+    echo "Backup ran while a file restore was incomplete." >&2
+    exit 1
+fi
+
+reset_case
 export FAIL_IMMICH_STOP=1
 expect_failure
 cat >"$tmp/expected" <<'EOF'

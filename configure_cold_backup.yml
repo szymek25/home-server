@@ -42,6 +42,8 @@
         - mount_backup
         - cold_backup
         - unmount_backup
+        - restore_files
+        - restore_database
 
     - name: Look up the login user
       ansible.builtin.getent:
@@ -81,6 +83,8 @@
         mode: '0644'
         marker: "# {mark} ANSIBLE MANAGED HOME PHOTO SCRIPTS"
         block: |
-          sudo mount_backup  - Mount the configured cold backup disk.
-          sudo cold_backup   - Pause Immich and Samba, back up Disk A and the database; Disk B stays mounted.
-          sudo unmount_backup - Safely unmount the configured cold backup disk.
+          sudo mount_backup     - Mount the configured cold backup disk.
+          sudo cold_backup      - Pause Immich and Samba, back up Disk A and the database; Disk B stays mounted.
+          sudo unmount_backup   - Safely unmount the configured cold backup disk.
+          sudo restore_files    - Copy the backup from Disk B onto a newly prepared, empty Disk A.
+          sudo restore_database - Replace the Immich database with a dump from Disk B (old one kept).
