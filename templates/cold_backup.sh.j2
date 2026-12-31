@@ -135,6 +135,8 @@ docker exec immich_postgres sh -c \
 gzip -t "$temporary_dump"
 
 history=$(mktemp -d "$disk_b/_deleted/$(date +%F)-XXXXXXXX")
+# mktemp creates 0700; allow browsing like files/, whose contents keep their own permissions.
+chmod 0755 "$history"
 echo "Copying Disk A; replaced and deleted files go to $history."
 rsync -aHAX --numeric-ids --delete --backup --backup-dir="$history/files" \
     -- "$disk_a/" "$disk_b/files/"

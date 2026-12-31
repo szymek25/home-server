@@ -18,7 +18,8 @@ cleanup() {
     rm -f -- "$tmp/common" "$tmp/cold_backup" "$tmp/unmount_backup" "$tmp/lock" "$tmp/output" \
         "$tmp/events" "$tmp/expected" "$tmp/state_immich" "$tmp/state_smbd" \
         "$tmp/bin/id" "$tmp/bin/flock" "$tmp/bin/findmnt" "$tmp/bin/systemctl" \
-        "$tmp/bin/docker" "$tmp/bin/rsync" "$tmp/bin/sync" "$tmp/bin/umount"
+        "$tmp/bin/docker" "$tmp/bin/rsync" "$tmp/bin/sync" "$tmp/bin/umount" \
+        "$tmp/bin/smbcontrol" "$tmp/bin/sleep"
     rmdir "$tmp/a/immich" "$tmp/a/external" "$tmp/a" "$tmp/b" "$tmp/bin" "$tmp" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -118,8 +119,17 @@ cat >"$tmp/bin/umount" <<'EOF'
 #!/bin/sh
 echo umount >>"$TEST_TMP/events"
 EOF
+cat >"$tmp/bin/smbcontrol" <<'EOF'
+#!/bin/sh
+echo "smbcontrol $*" >>"$TEST_TMP/events"
+EOF
+cat >"$tmp/bin/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
 chmod +x "$tmp/bin/id" "$tmp/bin/flock" "$tmp/bin/findmnt" "$tmp/bin/systemctl" \
-    "$tmp/bin/docker" "$tmp/bin/rsync" "$tmp/bin/sync" "$tmp/bin/umount"
+    "$tmp/bin/docker" "$tmp/bin/rsync" "$tmp/bin/sync" "$tmp/bin/umount" \
+    "$tmp/bin/smbcontrol" "$tmp/bin/sleep"
 
 sed \
     -e "s@disk_a={{ disk_a_mount_point | quote }}@disk_a='$tmp/a'@" \
@@ -253,6 +263,10 @@ if [ "$(cat "$history/immich-database.sql.gz")" != "previous dump" ] ||
     echo "Database dump history was not preserved correctly." >&2
     exit 1
 fi
+if [ -z "$(find "$history" -maxdepth 0 -perm 755)" ]; then
+    echo "The history directory is not browsable." >&2
+    exit 1
+fi
 
 reset_case
 export FAIL_IMMICH_START=1
@@ -263,6 +277,16 @@ if ! grep -Fxq "start smbd" "$tmp/events" || ! grep -Fq "Could not restart Immic
 fi
 
 reset_case
+bash "$tmp/unmount_backup" >"$tmp/output" 2>&1
+cat >"$tmp/expected" <<'EOF'
+smbcontrol smbd close-share backup
+sync
+umount
+EOF
+expect_events
+
+reset_case
+echo inactive >"$tmp/state_smbd"
 bash "$tmp/unmount_backup" >"$tmp/output" 2>&1
 cat >"$tmp/expected" <<'EOF'
 sync

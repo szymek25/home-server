@@ -16,6 +16,12 @@ else
     exit "$status"
 fi
 
+if command -v smbcontrol >/dev/null && [ "$(systemctl show --property=ActiveState --value smbd)" = active ]; then
+    # Disconnect clients of the read-only backup share so Disk B is not busy.
+    smbcontrol smbd close-share backup
+    sleep 2
+fi
+
 exec 7<"$disk_b"
 verify_disk "$disk_b" "$disk_b_uuid" B
 sync -f "$disk_b"

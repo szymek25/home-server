@@ -136,6 +136,10 @@ The playbook configures two authenticated shares:
   configured Samba user, not just one Immich account. It is separate from
   `external`; do not modify Immich-managed files outside Immich.
 
+Once `disk_b_uuid` is set, it also adds a read-only `backup` share; see
+[Browse the backup](#browse-the-backup). After configuring Disk B, rerun this
+playbook to add it.
+
 It replaces `/etc/samba/smb.conf` with the managed configuration (saving a
 backup when changed). The account in the host's `samba_user` variable must
 already exist on Linux. Access is granted to the writable share root;
@@ -656,7 +660,9 @@ dump, and copies Disk A to `/mnt/disk_b/files/` with rsync. It preserves
 Linux metadata. Replaced and deleted files and the previous database dump are
 retained under a unique `/mnt/disk_b/_deleted/DATE-.../` directory for each
 run; these directories are not complete snapshots and are not pruned
-automatically. Monitor Disk B's free space. The latest database dump is
+automatically. Each run directory is readable by other users, like
+`files/`; the files inside keep their original permissions. The database
+dumps are readable only by root. Monitor Disk B's free space. The latest database dump is
 `/mnt/disk_b/immich-database.sql.gz`.
 
 Immich and Samba remain unavailable during the copy. Do not start them
@@ -676,6 +682,25 @@ mirror may be partially updated; resolve the error and rerun, or run
 the database on a separate system; do not test database restoration against
 your live instance. The backup is unencrypted, and macOS requires additional
 software to read the ext4 disk directly.
+
+### Browse the backup
+
+From a Mac or Windows computer, browse Disk B through the read-only `backup`
+Samba share. On the VM, with Disk B connected:
+
+```sh
+sudo mount_backup
+```
+
+Then connect with the Samba credentials to `smb://192.168.0.250/backup` on
+macOS or `\\192.168.0.250\backup` on Windows. Every connection first checks
+that Disk B is mounted with the configured UUID, so the share is unavailable
+otherwise. Files keep their Linux permissions; some may not be readable by
+the Samba user. When finished, run `sudo unmount_backup`; it disconnects
+clients from the share first. If Disk B is still busy, close the clients and
+run it again.
+
+With Disk B unmounted, check that connecting to the share fails.
 
 ## Restore from cold backup
 

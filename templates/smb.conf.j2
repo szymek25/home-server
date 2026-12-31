@@ -25,3 +25,14 @@
    guest ok = no
    root preexec = /usr/local/sbin/home-photo-check-disk-a
    root preexec close = yes
+{% if disk_b_uuid is defined %}
+
+# Connections are refused unless Disk B is mounted (sudo mount_backup).
+[backup]
+   path = {{ disk_b_mount_point }}
+   valid users = {{ samba_user }}
+   read only = yes
+   guest ok = no
+   root preexec = /usr/local/sbin/home-photo-check-disk-b
+   root preexec close = yes
+{% endif %}

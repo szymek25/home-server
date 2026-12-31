@@ -103,6 +103,15 @@
         group: root
         mode: '0755'
 
+    - name: Install the Disk B verification script for the backup share
+      ansible.builtin.template:
+        src: templates/check-disk-b.sh.j2
+        dest: /usr/local/sbin/home-photo-check-disk-b
+        owner: root
+        group: root
+        mode: '0755'
+      when: disk_b_uuid is defined
+
     - name: Create the Samba systemd override directory
       ansible.builtin.file:
         path: /etc/systemd/system/smbd.service.d
