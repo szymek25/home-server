@@ -1,7 +1,7 @@
-disk_a_device: /dev/disk/by-path/pci-0000:00:03.0-scsi-0:0:3:0
+disk_a_device: /dev/disk/by-path/pci-0000:00:03.0-scsi-0:0:2:0
 disk_a_min_bytes: 966367641600
 disk_a_max_bytes: 1209462790554
-disk_a_uuid: 910b4955-0412-488f-868a-1c4e3a0187b9
+disk_a_uuid: c7a91aeb-f213-4937-a7ab-e9709c153742
 
 disk_b_device: /dev/disk/by-path/pci-0000:00:06.0-usb-0:1:1.0-scsi-0:0:0:0
 disk_b_min_bytes: 966367641600
